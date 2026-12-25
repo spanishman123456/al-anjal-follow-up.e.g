@@ -274,6 +274,9 @@ def make_router(db, get_current_user, section_query):
     @router.get("")
     async def list_records(scope: Scope = Depends(query_scope), user=Depends(get_current_user)):
         query = scope.model_dump()
+        if scope.school_section == "arabic":
+            # An Arabic period is the whole semester, so list tests saved under either quarter.
+            query.pop("quarter")
         if role(user) == "teacher":
             query["teacher_id"] = user["id"]
         records = await db.baseline_assessments.find(query, {"roster": 0, "scores": 0}).sort("created_at", -1).to_list(1001)

@@ -10,7 +10,7 @@
 **Al Anjal School Follow-up Record** is a bilingual (English/Arabic, RTL) web system for **Al Anjal National Schools** used by **Admin** and **Teacher** staff to:
 
 - Enroll and manage students in classes (grades 4–8, sections A/B).
-- Record **weekly follow-up marks** and **assessment / final exam scores** on the International **50-point quarter** model and the isolated Arabic **100-point quarter** model.
+- Record **weekly follow-up marks** and **assessment / final exam scores** on the International **50-point quarter** model and the isolated Arabic **100-point semester period** model.
 - Classify performance (**On Level / Approach / Below / No Data**).
 - Run analytics and generate **PDF/Excel** reports suitable for school administration.
 - Support remedial plans, rewards/certificates, lesson-plan generation, calendar, notifications, and user management.

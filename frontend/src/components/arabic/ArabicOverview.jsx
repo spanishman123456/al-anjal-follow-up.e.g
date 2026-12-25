@@ -4,8 +4,8 @@ import { BarChart3, Download, Medal, ShieldAlert, Sigma, UsersRound } from "luci
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { toast } from "sonner";
 import { api, getLocalizedApiErrorMessage } from "@/lib/api";
-import { displayQuarterNumber } from "@/lib/academicScope";
-import { ARABIC_EXAM_FIELDS, formatArabicScore } from "@/lib/arabicGrading";
+import { arabicPeriodLabel } from "@/lib/academicScope";
+import { ARABIC_EXAM_FIELDS, formatArabicScore, getArabicFieldMaximum } from "@/lib/arabicGrading";
 import { useTranslations } from "@/lib/i18n";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { Button } from "@/components/ui/button";
@@ -118,7 +118,7 @@ export function ArabicOverview({ variant = "dashboard" }) {
   const [classId, setClassId] = useState("all");
   const [data, setData] = useState(null);
   const [loadError, setLoadError] = useState("");
-  const displayQ = displayQuarterNumber(semester, quarter);
+  const periodLabel = arabicPeriodLabel(t, semester);
 
   const load = useCallback(async () => {
     setLoadError("");
@@ -150,7 +150,7 @@ export function ArabicOverview({ variant = "dashboard" }) {
       const url = URL.createObjectURL(response.data);
       const anchor = document.createElement("a");
       anchor.href = url;
-      anchor.download = `arabic-section-${academicYear}-q${displayQ}.${format === "excel" ? "xlsx" : "pdf"}`;
+      anchor.download = `arabic-section-${academicYear}-period${semNumber(semester)}.${format === "excel" ? "xlsx" : "pdf"}`;
       anchor.click();
       URL.revokeObjectURL(url);
     } catch { toast.error(t("export_failed")); }
@@ -161,7 +161,7 @@ export function ArabicOverview({ variant = "dashboard" }) {
   const showPerformanceSummary = variant === "dashboard" || variant === "analytics";
 
   return <div className="space-y-6" data-testid={`arabic-${variant}`}>
-    <PageHeader title={title} eyebrow={`${t("arabic_section")} · ${academicYear} · Q${displayQ}`} description={t("arabic_grading_description")} badges={["S1 = Q1 + Q2", "S2 = Q3 + Q4", "Each quarter /100"]} testIdPrefix={`arabic-${variant}`} action={<div className="flex flex-wrap gap-2"><Select value={classId} onValueChange={setClassId}><SelectTrigger className="w-52 border-white/30 bg-white/10 text-white"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="all">{t("all_classes")}</SelectItem>{classes.map((item) => <SelectItem key={item.id} value={item.id}>{item.name}</SelectItem>)}</SelectContent></Select>{variant === "reports" && <><Button variant="secondary" onClick={() => download("pdf")}><Download className="me-2 h-4 w-4" />PDF</Button><Button variant="secondary" onClick={() => download("excel")}><Download className="me-2 h-4 w-4" />Excel</Button></>}</div>} />
+    <PageHeader title={title} eyebrow={`${t("arabic_section")} · ${academicYear} · ${periodLabel}`} description={t("arabic_grading_description")} badges={[t("arabic_period_1"), t("arabic_period_2"), t("arabic_period_each_100")]} testIdPrefix={`arabic-${variant}`} action={<div className="flex flex-wrap gap-2"><Select value={classId} onValueChange={setClassId}><SelectTrigger className="w-52 border-white/30 bg-white/10 text-white"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="all">{t("all_classes")}</SelectItem>{classes.map((item) => <SelectItem key={item.id} value={item.id}>{item.name}</SelectItem>)}</SelectContent></Select>{variant === "reports" && <><Button variant="secondary" onClick={() => download("pdf")}><Download className="me-2 h-4 w-4" />PDF</Button><Button variant="secondary" onClick={() => download("excel")}><Download className="me-2 h-4 w-4" />Excel</Button></>}</div>} />
 
     {loadError ? <LoadErrorCard message={loadError} onRetry={load} t={t} testId={`arabic-${variant}-load-error`} /> : <>
 
@@ -174,7 +174,7 @@ export function ArabicOverview({ variant = "dashboard" }) {
       <Card><CardHeader><CardTitle>{t("classes")}</CardTitle></CardHeader><CardContent className="p-0"><div className="overflow-x-auto"><table className="w-full text-sm"><thead className="bg-[#10162A] text-white"><tr><th className="p-3 text-start">{t("class")}</th><th className="p-3 text-center">{t("students")}</th><th className="p-3 text-center">{t("students_with_grades")}</th><th className="p-3 text-center">{t("completion_percentage")}</th></tr></thead><tbody>{(data?.class_breakdown || []).map((item) => <tr key={item.class_id} className="border-b"><td className="p-3 font-medium">{item.class_name}</td><td className="p-3 text-center">{item.student_count}</td><td className="p-3 text-center">{item.students_with_grades}</td><td className="p-3 text-center font-bold">{item.completion_percentage}%</td></tr>)}</tbody></table></div></CardContent></Card>
     </div>
 
-    {(variant === "analytics" || variant === "reports") && <Card><CardHeader><CardTitle>{t("tested")} / {t("not_tested")}</CardTitle><p className="text-sm text-muted-foreground">{t("no_performance_thresholds")}</p></CardHeader><CardContent className="p-0"><div className="overflow-x-auto"><table className="w-full min-w-[1120px] text-sm"><thead className="bg-muted/60"><tr><th className="p-3 text-start">{t("student")}</th><th className="p-3 text-start">{t("class")}</th>{TESTS.map((key) => <th key={key} className="p-3 text-center">{t(key)}</th>)}<th className="p-3 text-center">{t("best_theory")} /20</th><th className="p-3 text-center">{t("practical_weighted")} /40</th><th className="p-3 text-center">{t("tests_total")} /60</th></tr></thead><tbody>{(data?.students || []).map((student) => <tr key={student.id} className="border-b"><td className="p-3 font-medium">{student.full_name}</td><td className="p-3">{student.class_name}</td>{TESTS.map((key) => <td key={key} className={`p-3 text-center text-xs font-semibold ${student.test_completion?.[key] ? "text-emerald-600" : "text-rose-600"}`}>{student.test_completion?.[key] ? `${t("tested")} (${formatArabicScore(student[key])}/${student.exam_raw_max})` : t("not_tested")}</td>)}<td className="p-3 text-center font-semibold">{formatArabicScore(student.best_theory_weighted)}</td><td className="p-3 text-center font-semibold">{formatArabicScore(student.practical_weighted)}</td><td className="p-3 text-center font-bold">{formatArabicScore(student.tests_total)}</td></tr>)}</tbody></table></div></CardContent></Card>}
+    {(variant === "analytics" || variant === "reports") && <Card><CardHeader><CardTitle>{t("tested")} / {t("not_tested")}</CardTitle><p className="text-sm text-muted-foreground">{t("no_performance_thresholds")}</p></CardHeader><CardContent className="p-0"><div className="overflow-x-auto"><table className="w-full min-w-[1120px] text-sm"><thead className="bg-muted/60"><tr><th className="p-3 text-start">{t("student")}</th><th className="p-3 text-start">{t("class")}</th>{TESTS.map((key) => <th key={key} className="p-3 text-center">{t(key)}</th>)}<th className="p-3 text-center">{t("best_theory")} /20</th><th className="p-3 text-center">{t("practical_weighted")} /40</th><th className="p-3 text-center">{t("tests_total")} /60</th></tr></thead><tbody>{(data?.students || []).map((student) => <tr key={student.id} className="border-b"><td className="p-3 font-medium">{student.full_name}</td><td className="p-3">{student.class_name}</td>{TESTS.map((key) => <td key={key} className={`p-3 text-center text-xs font-semibold ${student.test_completion?.[key] ? "text-emerald-600" : "text-rose-600"}`}>{student.test_completion?.[key] ? `${t("tested")} (${formatArabicScore(student[key])}/${getArabicFieldMaximum(key, student)})` : t("not_tested")}</td>)}<td className="p-3 text-center font-semibold">{formatArabicScore(student.best_theory_weighted)}</td><td className="p-3 text-center font-semibold">{formatArabicScore(student.practical_weighted)}</td><td className="p-3 text-center font-bold">{formatArabicScore(student.tests_total)}</td></tr>)}</tbody></table></div></CardContent></Card>}
 
     {variant === "dashboard" && (
       <DashboardTimetable

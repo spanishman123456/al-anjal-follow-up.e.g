@@ -167,8 +167,11 @@ def render_baseline_pdf(snapshot, student_id=None):
 
     elements.append(Text(snapshot["title"], lang, 23, True, PDF_NAVY))
     elements.append(Text(record["title"] + " · " + record["teacher_name"], lang, 13))
-    display_q = record["quarter"] + (2 if record["semester"] == 2 else 0)
-    scope = " · ".join([record["academic_year"], f"Q{display_q}", record["test_date"], labels["subject"]])
+    if record.get("school_section") == "arabic":
+        term = f"الفترة {record['semester']}" if lang == "ar" else f"Period {record['semester']}"
+    else:
+        term = f"Q{record['quarter'] + (2 if record['semester'] == 2 else 0)}"
+    scope = " · ".join([record["academic_year"], term, record["test_date"], labels["subject"]])
     elements.append(Text(scope, lang, 10, color=PDF_MUTED))
     elements.append(Spacer(1, 8))
     stats = snapshot["stats"]

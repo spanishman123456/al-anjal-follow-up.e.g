@@ -120,6 +120,9 @@ function App() {
   const [schoolSection, setSchoolSection] = useState(
     () => localStorage.getItem("school_section") || "international",
   );
+  // An Arabic period is a whole semester, so that section has no quarter choice.
+  // The International quarter stays saved for when the user switches back.
+  const activeQuarter = schoolSection === "arabic" ? 1 : quarter;
   const academicYear = (() => {
     const now = new Date();
     const startYear = now.getMonth() >= 7 ? now.getFullYear() : now.getFullYear() - 1;
@@ -342,7 +345,7 @@ function App() {
             setTheme={setTheme}
             semester={semester}
             setSemester={setSemester}
-            quarter={quarter}
+            quarter={activeQuarter}
             setQuarter={setQuarter}
             schoolSection={schoolSection}
             setSchoolSection={setSchoolSection}

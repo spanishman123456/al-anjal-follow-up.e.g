@@ -7,7 +7,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { useTranslations } from "@/lib/i18n";
-import { TERM_SCOPES, applyTermScopeId, termScopeIdFromOutlet } from "@/lib/academicScope";
+import { TERM_SCOPES, applyTermScopeId, arabicPeriodLabel, termScopeIdFromOutlet } from "@/lib/academicScope";
 import { cn } from "@/lib/utils";
 
 /**
@@ -18,15 +18,17 @@ export function AcademicTermSelect({
   testIdPrefix = "term-scope",
   disabled = false,
 }) {
-  const { language, semester, quarter, setSemester, setQuarter } = useOutletContext();
+  const { language, semester, quarter, setSemester, setQuarter, schoolSection } = useOutletContext();
   const t = useTranslations(language);
-  const value = termScopeIdFromOutlet(semester, quarter);
+  const isArabicSection = schoolSection === "arabic";
+  const value = termScopeIdFromOutlet(semester, isArabicSection ? 1 : quarter);
+  const scopes = isArabicSection ? TERM_SCOPES.filter((scope) => scope.quarter === 1) : TERM_SCOPES;
 
   return (
     <Select
       value={value}
       disabled={disabled}
-      onValueChange={(id) => applyTermScopeId(id, setSemester, setQuarter)}
+      onValueChange={(id) => applyTermScopeId(id, setSemester, isArabicSection ? () => {} : setQuarter)}
     >
       <SelectTrigger
         className={cn("w-full min-w-[12rem] sm:w-48", triggerClassName)}
@@ -35,13 +37,13 @@ export function AcademicTermSelect({
         <SelectValue placeholder={t("select_semester_quarter")} />
       </SelectTrigger>
       <SelectContent>
-        {TERM_SCOPES.map((scope) => (
+        {scopes.map((scope) => (
           <SelectItem
             key={scope.id}
             value={scope.id}
             data-testid={`${testIdPrefix}-${scope.id}`}
           >
-            {t(`term_${scope.id}`)}
+            {isArabicSection ? arabicPeriodLabel(t, scope.semester) : t(`term_${scope.id}`)}
           </SelectItem>
         ))}
       </SelectContent>

@@ -56,3 +56,15 @@ export function quarterExamColumnLabels(t, semester, quarter) {
     theoretical: t(`quarter${displayQuarter}_theoretical_exam`),
   };
 }
+
+/** Weeks in one Arabic period. Mirrors ARABIC_PERIOD_WEEKS in backend/server.py. */
+export const ARABIC_PERIOD_WEEKS = 19;
+
+/** Arabic section: one /100 period per semester. */
+export function arabicPeriodNumber(semester) {
+  return semester === "semester2" || Number(semester) === 2 ? 2 : 1;
+}
+
+export function arabicPeriodLabel(t, semester) {
+  return t(`arabic_period_${arabicPeriodNumber(semester)}`);
+}

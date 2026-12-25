@@ -120,6 +120,13 @@ describe("Arabic student import safeguards", () => {
     });
   });
 
+  it("offers all 19 weeks of the semester as one period", async () => {
+    await act(async () => root.render(<ArabicStudents />));
+    const weeks = [...container.querySelectorAll("select")[0].options].map((option) => Number(option.value));
+    expect(weeks).toEqual(Array.from({ length: 19 }, (_, index) => index + 1));
+    expect(container.textContent).not.toMatch(/الربع|Q1/);
+  });
+
   it("saves one Arabic week independently and preserves an entered zero", async () => {
     const weeklyResponse = { students: [{
       id: "s1", full_name: "طالب أول", class_id: "c4a", class_name: "رابع أ",

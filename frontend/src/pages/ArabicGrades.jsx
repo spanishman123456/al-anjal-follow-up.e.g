@@ -3,13 +3,16 @@ import { useOutletContext } from "react-router-dom";
 import { AlertTriangle, Download, Save, Sparkles, TestTube2, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { api, getLocalizedApiErrorMessage } from "@/lib/api";
-import { applySemesterQuarterSelectValue, displayQuarterLabel, displayQuarterNumber } from "@/lib/academicScope";
+import { arabicPeriodLabel } from "@/lib/academicScope";
 import {
   ARABIC_EXAM_FIELDS,
+  ARABIC_PRIMARY_THEORY_RAW_MAX,
+  ARABIC_THEORY_FIELDS,
   calculateArabicQuarter,
   fillArabicScoreColumnWithMaximum,
   formatArabicScore,
   getArabicFieldMaximum,
+  sharedArabicFieldMaximum,
 } from "@/lib/arabicGrading";
 import { useTranslations } from "@/lib/i18n";
 import { PageHeader } from "@/components/layout/PageHeader";
@@ -26,7 +29,7 @@ import { StudentScoreClearButton } from "@/components/StudentScoreClearButton";
 const semesterNumber = (semester) => (semester === "semester2" ? 2 : 1);
 
 export default function ArabicGrades() {
-  const { language, semester, setSemester, quarter, setQuarter, academicYear, classes = [], schoolSection, loadClasses } = useOutletContext();
+  const { language, semester, setSemester, quarter, academicYear, classes = [], schoolSection, loadClasses } = useOutletContext();
   const t = useTranslations(language);
   const [classId, setClassId] = useState("all");
   const [searchTerm, setSearchTerm] = useState("");
@@ -39,7 +42,7 @@ export default function ArabicGrades() {
   const [bulkFillField, setBulkFillField] = useState(ARABIC_EXAM_FIELDS[0]);
   const [loadError, setLoadError] = useState("");
   const sem = semesterNumber(semester);
-  const displayQuarter = displayQuarterNumber(semester, quarter);
+  const periodLabel = arabicPeriodLabel(t, semester);
 
   const loadGrades = useCallback(async () => {
     if (schoolSection !== "arabic") return;
@@ -99,6 +102,11 @@ export default function ArabicGrades() {
     })),
     [rows, values],
   );
+  // Theory columns show their maximum in the heading; the practical keeps its raw-score heading.
+  const examHeading = (key) => {
+    const maximum = ARABIC_THEORY_FIELDS.includes(key) ? sharedArabicFieldMaximum(key, rows) : null;
+    return maximum ? `${t(key)} /${maximum}` : `${t(key)} (${t("raw_score")})`;
+  };
   const metrics = useMemo(
     () => [
       [t("total_students"), payload?.total_students ?? 0],
@@ -188,19 +196,33 @@ export default function ArabicGrades() {
   };
 
   const save = async () => {
+    // Send only what was edited, so saving can never rewrite a mark nobody touched.
+    const updates = rows.flatMap((student) => {
+      const edited = ARABIC_EXAM_FIELDS.filter(
+        (key) => (values[student.id]?.[key] ?? null) !== (student[key] ?? null),
+      );
+      return edited.length
+        ? [{ student_id: student.id, ...Object.fromEntries(edited.map((key) => [key, values[student.id]?.[key] ?? null])) }]
+        : [];
+    });
+    if (!updates.length) {
+      toast.success(t("grades_saved"));
+      return;
+    }
     setSaving(true);
     try {
       await api.post("/arabic/grades/bulk", {
         academic_year: academicYear,
         semester: sem,
         quarter,
-        updates: rows.map((student) => ({ student_id: student.id, ...values[student.id] })),
+        primary_theory_raw_max: ARABIC_PRIMARY_THEORY_RAW_MAX,
+        updates,
       });
       toast.success(t("grades_saved"));
       window.dispatchEvent(new CustomEvent("students-updated"));
       await loadGrades();
     } catch (error) {
-      toast.error(error?.response?.data?.detail || t("grades_save_failed"));
+      toast.error(getLocalizedApiErrorMessage(error, t, "grades_save_failed"));
     } finally {
       setSaving(false);
     }
@@ -247,7 +269,7 @@ export default function ArabicGrades() {
       const url = URL.createObjectURL(response.data);
       const anchor = document.createElement("a");
       anchor.href = url;
-      anchor.download = `arabic-section-${academicYear}-q${displayQuarter}.${format === "excel" ? "xlsx" : "pdf"}`;
+      anchor.download = `arabic-section-${academicYear}-period${sem}.${format === "excel" ? "xlsx" : "pdf"}`;
       anchor.click();
       URL.revokeObjectURL(url);
     } catch {
@@ -259,7 +281,7 @@ export default function ArabicGrades() {
     <div className="space-y-6" data-testid="arabic-grades-page">
       <PageHeader
         title={t("arabic_quarter_grades")}
-        eyebrow={`${t("arabic_section")} · ${academicYear} · Q${displayQuarter}`}
+        eyebrow={`${t("arabic_section")} · ${academicYear} · ${periodLabel}`}
         description={t("arabic_grading_description")}
         badges={[`${t("continuous_assessment")} /40`, `${t("tests_total")} /60`, `${t("quarter_total_100")}`]}
         testIdPrefix="arabic-grades"
@@ -324,25 +346,30 @@ export default function ArabicGrades() {
           </div>
           {(payload?.marks_elsewhere?.length || 0) > 0 && (
             <div className="mt-4 rounded-xl border-2 border-amber-400 bg-amber-50 p-4 text-sm text-amber-950 dark:border-amber-600 dark:bg-amber-950/40 dark:text-amber-100" data-testid="arabic-grades-empty-scope">
-              <p className="font-semibold">{t("empty_term_title").replace("{term}", displayQuarterLabel(t, semester, quarter))}</p>
+              <p className="font-semibold">{t("empty_term_title").replace("{term}", periodLabel)}</p>
               <p className="mt-1">{t("empty_term_hint")}</p>
               <div className="mt-3 flex flex-wrap gap-2">
                 {payload.marks_elsewhere.map((scope) => (
                   <Button
-                    key={`${scope.semester}-${scope.quarter}`}
+                    key={scope.semester}
                     size="sm"
                     variant="secondary"
-                    data-testid={`arabic-grades-goto-${scope.semester}-${scope.quarter}`}
-                    onClick={() => applySemesterQuarterSelectValue(
-                      `semester${scope.semester}-${scope.quarter}`, setSemester, setQuarter,
-                    )}
+                    data-testid={`arabic-grades-goto-${scope.semester}`}
+                    onClick={() => setSemester(`semester${scope.semester}`)}
                   >
                     {t("empty_term_goto")
-                      .replace("{term}", `${t("quarter")} ${scope.display_quarter}`)
+                      .replace("{term}", arabicPeriodLabel(t, scope.semester))
                       .replace("{count}", String(scope.student_count))}
                   </Button>
                 ))}
               </div>
+            </div>
+          )}
+          {(payload?.exam_conflicts?.length || 0) > 0 && (
+            <div className="mt-4 rounded-xl border-2 border-amber-400 bg-amber-50 p-4 text-sm text-amber-950 dark:border-amber-600 dark:bg-amber-950/40 dark:text-amber-100" data-testid="arabic-grades-conflicts">
+              <p className="font-semibold">{t("arabic_exam_conflicts_title")}: {payload.exam_conflicts.length}</p>
+              <p className="mt-1">{t("arabic_exam_conflicts_hint")}</p>
+              <p className="mt-1">{payload.exam_conflicts.map((item) => `${item.full_name} (${item.class_name}): ${item.fields.map((field) => t(field)).join("، ")}`).join(" · ")}</p>
             </div>
           )}
           {(payload?.migration?.manual_review_count || 0) > 0 && (
@@ -368,8 +395,8 @@ export default function ArabicGrades() {
                 class_id: classId === "all" ? undefined : classId,
               }}
               targets={[
-                { value: "theory_test_1", label: `${t("theory_test_1")} (${t("raw_score")})` },
-                { value: "theory_test_2", label: `${t("theory_test_2")} (${t("raw_score")})` },
+                { value: "theory_test_1", label: examHeading("theory_test_1") },
+                { value: "theory_test_2", label: examHeading("theory_test_2") },
               ]}
               disabled={saving || loading || !rows.length || hasUnsavedChanges}
               onImported={async () => {
@@ -423,12 +450,12 @@ export default function ArabicGrades() {
         <CardContent className="p-0">
           <div className="overflow-x-auto">
             <table className="w-full min-w-[1220px] text-sm">
-              <thead className="bg-[#10162A] text-white"><tr><th className="sticky start-0 z-10 bg-[#10162A] p-3 text-start">{t("student")}</th><th className="p-3 text-start">{t("class")}</th><th className="p-3 text-center">{t("continuous_assessment")} /40</th>{ARABIC_EXAM_FIELDS.map((key) => <th key={key} className="p-3 text-center">{t(key)} ({t("raw_score")})</th>)}<th className="p-3 text-center">{t("best_theory")} /20</th><th className="p-3 text-center">{t("practical_weighted")} /40</th><th className="p-3 text-center">/60</th><th className="p-3 text-center">/100</th><th className="p-3 text-center">{t("actions")}</th></tr></thead>
+              <thead className="bg-[#10162A] text-white"><tr><th className="sticky start-0 z-10 bg-[#10162A] p-3 text-start">{t("student")}</th><th className="p-3 text-start">{t("class")}</th><th className="p-3 text-center">{t("continuous_assessment")} /40</th>{ARABIC_EXAM_FIELDS.map((key) => <th key={key} className="p-3 text-center">{examHeading(key)}</th>)}<th className="p-3 text-center">{t("best_theory")} /20</th><th className="p-3 text-center">{t("practical_weighted")} /40</th><th className="p-3 text-center">/60</th><th className="p-3 text-center">/100</th><th className="p-3 text-center">{t("actions")}</th></tr></thead>
               <tbody>
                 {filteredRows.map((student) => {
                   const current = values[student.id] || {};
-                  const calculated = calculateArabicQuarter(current, student.exam_raw_max, student.continuous_total);
-                  return <tr key={student.id} className="border-b transition-colors hover:bg-cyan-50/50 dark:hover:bg-cyan-950/10"><td className="sticky start-0 bg-background p-3 font-semibold">{student.full_name}</td><td className="p-3"><p>{student.class_name}</p><p className="text-xs text-muted-foreground">{t(student.educational_stage)} · /{student.exam_raw_max}</p></td><td className="p-3 text-center"><p className="text-lg font-bold text-violet-700 dark:text-violet-300">{formatArabicScore(student.continuous_total)}</p><p className="text-xs text-muted-foreground">{t("arabic_weekly_average_hint").replace("{count}", String(student.weeks_with_scores || 0))}</p></td>{ARABIC_EXAM_FIELDS.map((key) => <td key={key} className="p-2"><div className="flex items-center gap-1"><Input type="number" min="0" max={student.exam_raw_max} step="0.5" value={current[key] ?? ""} onChange={(event) => updateValue(student.id, key, event.target.value, student.exam_raw_max)} className={current[key] !== null && current[key] !== undefined ? "border-emerald-400/60 shadow-[0_0_12px_rgba(16,185,129,0.12)]" : ""} aria-label={`${student.full_name} ${t(key)}`} /><span className="text-xs text-muted-foreground">/{student.exam_raw_max}</span></div></td>)}<td className="p-3 text-center font-semibold">{formatArabicScore(calculated.bestTheoryWeighted)}</td><td className="p-3 text-center font-semibold">{formatArabicScore(calculated.practicalWeighted)}</td><td className="p-3 text-center font-semibold">{formatArabicScore(calculated.testsTotal)}</td><td className="p-3 text-center text-lg font-bold text-cyan-700 dark:text-cyan-300">{formatArabicScore(calculated.quarterTotal)}</td><td className="p-3 text-center"><StudentScoreClearButton t={t} studentName={student.full_name} onClear={() => clearStudentGrades(student)} testId={`arabic-grades-clear-student-${student.id}`} /></td></tr>;
+                  const calculated = calculateArabicQuarter(current, student.exam_raw_max, student.continuous_total, getArabicFieldMaximum("theory_test_1", student));
+                  return <tr key={student.id} className="border-b transition-colors hover:bg-cyan-50/50 dark:hover:bg-cyan-950/10"><td className="sticky start-0 bg-background p-3 font-semibold">{student.full_name}</td><td className="p-3"><p>{student.class_name}</p><p className="text-xs text-muted-foreground">{t(student.educational_stage)}</p></td><td className="p-3 text-center"><p className="text-lg font-bold text-violet-700 dark:text-violet-300">{formatArabicScore(student.continuous_total)}</p><p className="text-xs text-muted-foreground">{t("arabic_weekly_average_hint").replace("{count}", String(student.weeks_with_scores || 0))}</p></td>{ARABIC_EXAM_FIELDS.map((key) => <td key={key} className="p-2"><div className="flex items-center gap-1"><Input type="number" min="0" max={getArabicFieldMaximum(key, student)} step="0.5" value={current[key] ?? ""} onChange={(event) => updateValue(student.id, key, event.target.value, getArabicFieldMaximum(key, student))} className={current[key] !== null && current[key] !== undefined ? "border-emerald-400/60 shadow-[0_0_12px_rgba(16,185,129,0.12)]" : ""} aria-label={`${student.full_name} ${t(key)}`} /><span className="text-xs text-muted-foreground">/{getArabicFieldMaximum(key, student)}</span></div></td>)}<td className="p-3 text-center font-semibold">{formatArabicScore(calculated.bestTheoryWeighted)}</td><td className="p-3 text-center font-semibold">{formatArabicScore(calculated.practicalWeighted)}</td><td className="p-3 text-center font-semibold">{formatArabicScore(calculated.testsTotal)}</td><td className="p-3 text-center text-lg font-bold text-cyan-700 dark:text-cyan-300">{formatArabicScore(calculated.quarterTotal)}</td><td className="p-3 text-center"><StudentScoreClearButton t={t} studentName={student.full_name} onClear={() => clearStudentGrades(student)} testId={`arabic-grades-clear-student-${student.id}`} /></td></tr>;
                 })}
               </tbody>
             </table>
@@ -444,7 +471,7 @@ export default function ArabicGrades() {
               {t("clear_arabic_class_grades_confirm")
                 .replace("{count}", String(savedGradeStudentCount))
                 .replace("{class}", selectedClass?.name || "")
-                .replace("{quarter}", String(displayQuarter))}
+                .replace("{period}", periodLabel)}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>

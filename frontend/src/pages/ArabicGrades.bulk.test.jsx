@@ -102,6 +102,31 @@ describe("ArabicGrades smart bulk grading", () => {
     }));
   });
 
+  it("shows theory out of 20, keeps the practical raw score, and saves only the edited mark", async () => {
+    const row = (id, name) => ({
+      id, full_name: name, class_id: "c4a", class_name: "رابع أ", educational_stage: "primary",
+      exam_raw_max: 10, theory_raw_max: 20, theory_test_1: 18, theory_test_2: null, practical_test: 9, continuous_total: 30,
+    });
+    api.get.mockResolvedValue({ data: { students: [row("s1", "طالب أول"), row("s2", "طالب ثان")], total_students: 2, test_completion: {}, migration: {} } });
+    await act(async () => root.render(<ArabicGrades />));
+    const head = container.querySelector("thead").textContent;
+    expect(head).toContain("الاختبار النظري 1 /20");
+    expect(head).toContain("الاختبار النظري 2 /20");
+    expect(head).toContain("الاختبار العملي (الدرجة الخام)");
+    const input = container.querySelector('input[aria-label="طالب ثان الاختبار النظري 2"]');
+    expect(input.max).toBe("20");
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, "19");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const saveButton = [...container.querySelectorAll("button")].find((button) => button.textContent.includes("حفظ الدرجات"));
+    await act(async () => saveButton.click());
+    expect(api.post).toHaveBeenCalledWith("/arabic/grades/bulk", {
+      academic_year: "2026-2027", semester: 1, quarter: 1, primary_theory_raw_max: 20,
+      updates: [{ student_id: "s2", theory_test_2: 19 }],
+    });
+  });
+
   it("deletes only the selected class grades for the displayed Arabic term", async () => {
     api.get.mockResolvedValue({
       data: {
@@ -123,7 +148,7 @@ describe("ArabicGrades smart bulk grading", () => {
       classSelect.dispatchEvent(new Event("change", { bubbles: true }));
     });
     await act(async () => container.querySelector('[data-testid="arabic-clear-class-grades"]').click());
-    expect(container.textContent).toContain("لن تتأثر الفصول أو الفترات الأخرى");
+    expect(container.textContent).toContain("لن تتأثر أعمال السنة الأسبوعية ولا الفصول الأخرى ولا الفترة الأخرى");
     await act(async () => container.querySelector('[data-testid="arabic-clear-class-grades-confirm"]').click());
     expect(api.delete).toHaveBeenCalledWith("/arabic/grades", { params: {
       academic_year: "2026-2027", semester: 1, quarter: 1, class_id: "c4a",

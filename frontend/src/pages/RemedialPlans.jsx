@@ -223,7 +223,7 @@ export default function RemedialPlans() {
       <Card data-testid="remedial-source-card">
         <CardHeader>
           <CardTitle className="flex items-center gap-2"><FileSearch className="h-5 w-5 text-cyan-500" />{t("remedial_choose_assessment")}</CardTitle>
-          <CardDescription>{t("remedial_source_help")}</CardDescription>
+          <CardDescription>{t(schoolSection === "arabic" ? "arabic_remedial_source_help" : "remedial_source_help")}</CardDescription>
         </CardHeader>
         <CardContent className="grid gap-4 md:grid-cols-2">
           <div className="space-y-2">

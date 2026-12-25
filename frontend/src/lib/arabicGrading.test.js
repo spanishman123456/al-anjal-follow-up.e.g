@@ -27,6 +27,14 @@ describe("stage-aware Arabic quarter grading", () => {
     expect(result.testsTotal).toBe(53);
   });
 
+  it("scores primary theory out of 20 while the practical stays out of 10", () => {
+    const result = calculateArabicQuarter({ theory_test_1: 17, theory_test_2: 19, practical_test: 9 }, 10, 38, 20);
+    expect(result).toMatchObject({ bestTheoryWeighted: 19, practicalWeighted: 36, quarterTotal: 93 });
+    const student = { exam_raw_max: 10, theory_raw_max: 20 };
+    expect(getArabicFieldMaximum("theory_test_1", student)).toBe(20);
+    expect(getArabicFieldMaximum("practical_test", student)).toBe(10);
+  });
+
   it("keeps entered zero distinct from blank and calculates provisionally", () => {
     expect(calculateArabicQuarter({ theory_test_1: 0 }, 15)).toMatchObject({
       bestTheoryRaw: 0,

@@ -3,7 +3,7 @@ import { useOutletContext, Link } from "react-router-dom";
 import { buildAcademicExportFilename } from "@/lib/exportFilenames";
 import { toast } from "sonner";
 import { api, getApiErrorMessage, getLocalizedApiErrorMessage } from "@/lib/api";
-import { displayQuarterLabel } from "@/lib/academicScope";
+import { arabicPeriodLabel, displayQuarterLabel } from "@/lib/academicScope";
 import { useTranslations } from "@/lib/i18n";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -38,7 +38,7 @@ export default function Classes() {
   const latestLoadRequestIdRef = useRef(0);
 
   const selectedTermLabel =
-    semesterNumber === 2
+    schoolSection === "arabic" ? arabicPeriodLabel(t, semesterNumber) : semesterNumber === 2
       ? quarter === 2
         ? t("semester_two_quarter_two")
         : t("semester_two_quarter_one")
@@ -254,7 +254,7 @@ export default function Classes() {
       <Card className="border-primary/20 bg-gradient-to-r from-primary/5 to-primary/10 dark:from-primary/10 dark:to-primary/5">
         <CardContent className="py-4">
           <p className="text-sm text-muted-foreground">
-            {t("classes_synced_with_quarters")}
+            {t(schoolSection === "arabic" ? "arabic_classes_synced" : "classes_synced_with_quarters")}
           </p>
           <div className="mt-2 flex flex-wrap gap-4">
             {schoolSection === "arabic" ? (
@@ -268,13 +268,13 @@ export default function Classes() {
             >
               {t("first_quarter_marks")} →
             </Link>
-            </>}
             <Link
               to="/assessment-marks-q2"
               className="text-sm font-medium text-primary hover:underline"
             >
               {t("second_quarter_marks")} →
             </Link>
+            </>}
           </div>
         </CardContent>
       </Card>
@@ -321,6 +321,7 @@ export default function Classes() {
                 </span>
               </div>
               </>}
+              {schoolSection !== "arabic" && (
               <div className="grid grid-cols-1 gap-2 text-xs sm:grid-cols-2" data-testid={`class-card-quarter-rates-${cls.class_id}`}>
                 <div className={performanceStatCellClasses.on_level}>
                   {quarterOneLabel}: {(cls.quarter1_on_level_rate ?? 0)}% {t("on_level")}
@@ -329,6 +330,7 @@ export default function Classes() {
                   {quarterTwoLabel}: {(cls.quarter2_on_level_rate ?? 0)}% {t("on_level")}
                 </div>
               </div>
+              )}
               <div className="text-xs text-muted-foreground" data-testid={`class-card-selected-term-${cls.class_id}`}>
                 {t("performance_distribution")} - {selectedTermLabel}
               </div>

@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { useOutletContext } from "react-router-dom";
 import {
-  AlertTriangle, Award, Download, FileText, MessageCircle, MoreHorizontal, PartyPopper,
+  AlertTriangle, Award, Download, FileText, ListOrdered, MessageCircle, MoreHorizontal, PartyPopper,
   Save, Sparkles, Trash2, Upload, UserRoundCog,
 } from "lucide-react";
 import { toast } from "sonner";
 import { api, BACKEND_ROOT_URL, getApiErrorMessage, getLocalizedApiErrorMessage } from "@/lib/api";
 import { useTranslations } from "@/lib/i18n";
-import { displayQuarterNumber } from "@/lib/academicScope";
+import { ARABIC_PERIOD_WEEKS, arabicPeriodLabel } from "@/lib/academicScope";
 import { sortByClassOrder } from "@/lib/utils";
 import { getRewardSetsFromStorage, setStudentReward } from "@/lib/studentRewardsStorage";
 import { PageHeader } from "@/components/layout/PageHeader";
@@ -22,6 +22,7 @@ import { LoadErrorCard } from "@/components/LoadErrorCard";
 import { importStudentsWithPreview } from "@/lib/studentEnrollmentImport";
 import { StudentScoreClearButton } from "@/components/StudentScoreClearButton";
 import { RewardCelebration } from "@/components/RewardCelebration";
+import { NoorOrderDialog } from "@/components/arabic/NoorOrderDialog";
 
 const CONTINUOUS_FIELDS = [
   { key: "performance_tasks", max: 10 },
@@ -31,9 +32,7 @@ const CONTINUOUS_FIELDS = [
 ];
 
 const semesterNumber = (semester) => (semester === "semester2" ? 2 : 1);
-const weeksForQuarter = (quarter) => (Number(quarter) === 2
-  ? Array.from({ length: 9 }, (_, index) => index + 10)
-  : Array.from({ length: 9 }, (_, index) => index + 1));
+const PERIOD_WEEKS = Array.from({ length: ARABIC_PERIOD_WEEKS }, (_, index) => index + 1);
 const hasScore = (value) => value !== null && value !== undefined && value !== "";
 const weeklyTotal = (values) => {
   if (!CONTINUOUS_FIELDS.some(({ key }) => hasScore(values?.[key]))) return null;
@@ -55,9 +54,7 @@ export default function ArabicStudents() {
   const t = useTranslations(language);
   const certificateT = useTranslations("ar");
   const sem = semesterNumber(semester);
-  const displayQuarter = displayQuarterNumber(semester, quarter);
-  const weekNumbers = useMemo(() => weeksForQuarter(quarter), [quarter]);
-  const [weekNumber, setWeekNumber] = useState(weekNumbers[0]);
+  const [weekNumber, setWeekNumber] = useState(PERIOD_WEEKS[0]);
   const [students, setStudents] = useState([]);
   const [values, setValues] = useState({});
   const [classId, setClassId] = useState(() => sessionStorage.getItem("arabic_students_class_id") || "all");
@@ -67,6 +64,7 @@ export default function ArabicStudents() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [open, setOpen] = useState(false);
+  const [noorOrderOpen, setNoorOrderOpen] = useState(false);
   const [fullName, setFullName] = useState("");
   const [newClassId, setNewClassId] = useState("");
   const [importing, setImporting] = useState(false);
@@ -92,7 +90,7 @@ export default function ArabicStudents() {
   const loadAbortRef = useRef(null);
   const responseCacheRef = useRef(new Map());
 
-  useEffect(() => { setWeekNumber(weekNumbers[0]); }, [weekNumbers]);
+  useEffect(() => { setWeekNumber(PERIOD_WEEKS[0]); }, [sem]);
 
   const load = useCallback(async () => {
     const requestId = ++latestLoadRequestRef.current;
@@ -454,14 +452,15 @@ export default function ArabicStudents() {
     <div className="space-y-6" data-testid="arabic-students-page">
       <PageHeader
         title={t("student_management")}
-        eyebrow={`${t("arabic_section")} · ${academicYear} · Q${displayQuarter}`}
+        eyebrow={`${t("arabic_section")} · ${academicYear} · ${arabicPeriodLabel(t, semester)}`}
         description={t("arabic_weekly_management_description")}
-        badges={[t("arabic_weekly_40"), t("arabic_quarter_week_range").replace("{range}", `${weekNumbers[0]}-${weekNumbers[8]}`)]}
+        badges={[t("arabic_weekly_40"), t("arabic_quarter_week_range").replace("{range}", `1-${ARABIC_PERIOD_WEEKS}`)]}
         testIdPrefix="arabic-students"
         action={<div className="flex flex-wrap gap-2">
           <input ref={importInputRef} type="file" accept=".xlsx,.xls,.csv" className="hidden" onChange={importStudents} data-testid="arabic-students-import-input" />
           <Button variant="secondary" onClick={downloadTemplate} data-testid="arabic-students-template"><Download className="me-2 h-4 w-4" />{t("download_template")}</Button>
           <Button onClick={() => classId === "all" ? toast.error(t("student_import_class_required")) : importInputRef.current?.click()} disabled={importing} data-testid="arabic-students-import"><Upload className="me-2 h-4 w-4" />{importing ? `${t("loading")}…` : t("import_students_excel")}</Button>
+          <Button variant="secondary" onClick={() => classId === "all" ? toast.error(t("student_management_class_required")) : setNoorOrderOpen(true)} data-testid="arabic-noor-order-button"><ListOrdered className="me-2 h-4 w-4" />{t("noor_order")}</Button>
           <Button onClick={() => setOpen(true)}>{t("add_student")}</Button>
           {isAdmin && <Button variant="destructive" onClick={() => classId === "all" ? toast.error(t("student_management_class_required")) : setDeleteClassOpen(true)} disabled={deletingClass || (classId !== "all" && loadedClassId !== classId)} data-testid="delete-class-students-button"><Trash2 className="me-2 h-4 w-4" />{t("delete_class_students")}</Button>}
         </div>}
@@ -471,7 +470,7 @@ export default function ArabicStudents() {
         {importSummary && <div className="rounded-2xl border border-emerald-300/60 bg-emerald-50/70 px-4 py-3 text-sm text-emerald-900 dark:border-emerald-700/60 dark:bg-emerald-950/20 dark:text-emerald-100" data-testid="arabic-import-summary">{t("student_import_summary").replace("{created}", String(importSummary.created_students || 0)).replace("{updated}", String(importSummary.updated_students || 0)).replace("{classes}", String(importSummary.created_classes || 0)).replace("{skipped}", String(importSummary.skipped_rows || 0))}</div>}
 
         <Card className="premium-active-card"><CardContent className="grid gap-4 pt-6 md:grid-cols-2 xl:grid-cols-6">
-          <Select value={String(weekNumber)} onValueChange={(value) => setWeekNumber(Number(value))}><SelectTrigger data-testid="arabic-week-filter"><SelectValue /></SelectTrigger><SelectContent>{weekNumbers.map((week) => <SelectItem key={week} value={String(week)}>{t("week")} {week}</SelectItem>)}</SelectContent></Select>
+          <Select value={String(weekNumber)} onValueChange={(value) => setWeekNumber(Number(value))}><SelectTrigger data-testid="arabic-week-filter"><SelectValue /></SelectTrigger><SelectContent>{PERIOD_WEEKS.map((week) => <SelectItem key={week} value={String(week)}>{t("week")} {week}</SelectItem>)}</SelectContent></Select>
           <Select value={classId} onValueChange={(value) => { sessionStorage.setItem("arabic_students_class_id", value); setClassId(value); }}><SelectTrigger data-testid="arabic-class-filter"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="all">{t("all_classes")}</SelectItem>{sortedClasses.map((item) => <SelectItem key={item.id} value={item.id}>{item.name}</SelectItem>)}</SelectContent></Select>
           <Input value={search} onChange={(event) => setSearch(event.target.value)} placeholder={t("search_students")} />
           <Select value={performanceFilter} onValueChange={setPerformanceFilter}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="all">{t("performance_filter")}</SelectItem><SelectItem value="on_level">{t("on_level")}</SelectItem><SelectItem value="approach">{t("approach")}</SelectItem><SelectItem value="below">{t("below")}</SelectItem><SelectItem value="no_data">{t("no_data")}</SelectItem></SelectContent></Select>
@@ -498,6 +497,20 @@ export default function ArabicStudents() {
           };
           return <tr key={student.id} className="border-b hover:bg-cyan-50/50 dark:hover:bg-cyan-950/10" data-testid={`arabic-student-row-${student.id}`}><td className="sticky start-0 bg-background p-3 font-semibold"><span className="inline-flex flex-wrap items-center gap-2">{student.full_name}{rewards.badge && <span className={`badge-party-popper reward-badge-btn group inline-flex items-center gap-1.5 rounded-full border-2 border-amber-400/60 bg-gradient-to-r from-amber-200 via-amber-100 to-rose-200 px-2.5 py-1 text-xs font-semibold text-amber-900 shadow-sm transition-all duration-200 hover:scale-105 dark:border-amber-500/50 dark:from-amber-700/40 dark:via-amber-600/30 dark:to-rose-700/40 dark:text-amber-100 ${badgeGlowStudentIds.has(studentKey) ? "reward-glow" : ""}`} data-testid={`arabic-student-badge-${student.id}`}><PartyPopper className="h-4 w-4 shrink-0" /><span>{certificateT("badge")}</span></span>}{rewards.certificate && <span className="inline-flex items-center gap-1 rounded-full bg-sky-100 px-2 py-1 text-xs font-medium text-sky-700 dark:bg-sky-900/50 dark:text-sky-300"><FileText className="h-3.5 w-3.5" />{certificateT("certificate")}</span>}{rewards.comment && <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-1 text-xs font-medium text-emerald-700 dark:bg-emerald-900/50 dark:text-emerald-300"><MessageCircle className="h-3.5 w-3.5" />{certificateT("comment")}</span>}</span></td><td className="p-3">{classMap[student.class_id] || student.class_name}</td>{CONTINUOUS_FIELDS.map(({ key, max }) => <td key={key} className="p-2"><Input type="number" min="0" max={max} step="0.5" value={current[key] ?? ""} disabled={loading} onChange={(event) => updateScore(student.id, key, event.target.value, max)} placeholder="0-10" aria-label={`${student.full_name} ${t(key)}`} /></td>)}<td className="p-3 text-center font-bold">{total === null ? "—" : `${Number(total.toFixed(1))}/40`}</td><td className="p-3 text-center"><p className="font-bold text-violet-700 dark:text-violet-300">{student.quarter_continuous_average == null ? "—" : `${student.quarter_continuous_average}/40`}</p><p className="text-xs text-muted-foreground">{t("weeks_recorded").replace("{count}", String(student.weeks_with_scores || 0))}</p></td><td className="p-3 text-center"><PerformanceLevelBadge level={level} label={t(level)} /></td><td className="p-3 text-center"><div className="flex items-center justify-center gap-2"><StudentScoreClearButton t={t} studentName={student.full_name} onClear={() => clearStudentScores(student)} testId={`arabic-weekly-clear-student-${student.id}`} /><DropdownMenu><DropdownMenuTrigger asChild><Button variant="outline" size="icon" data-testid={`arabic-student-actions-${student.id}`}><MoreHorizontal className="h-4 w-4" /></Button></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuItem disabled={rewardBusy} onClick={() => toggleReward(student, "badge")}><Award className="me-2 h-4 w-4" />{rewards.badge ? t("remove_badge") : t("badge")}</DropdownMenuItem><DropdownMenuItem onClick={() => toggleReward(student, "certificate")}><FileText className="me-2 h-4 w-4" />{t("certificate")}</DropdownMenuItem><DropdownMenuItem onClick={() => toggleReward(student, "comment")}><MessageCircle className="me-2 h-4 w-4" />{t("comment")}</DropdownMenuItem>{isAdmin && <><DropdownMenuSeparator /><DropdownMenuItem onClick={() => { setTransferStudent(student); setTransferClassId(""); }}><UserRoundCog className="me-2 h-4 w-4" />{t("transfer_student")}</DropdownMenuItem><DropdownMenuItem className="text-destructive" onClick={() => remove(student)}><Trash2 className="me-2 h-4 w-4" />{t("delete_student")}</DropdownMenuItem></>}</DropdownMenuContent></DropdownMenu></div></td></tr>;
         })}</tbody></table></div>{!loading && !filteredStudents.length && <p className="p-8 text-center text-muted-foreground">{t("no_data")}</p>}</CardContent></Card>
+
+        <NoorOrderDialog
+          open={noorOrderOpen}
+          onOpenChange={setNoorOrderOpen}
+          t={t}
+          academicYear={academicYear}
+          classId={classId}
+          className={classMap[classId] || ""}
+          onApplied={async () => {
+            responseCacheRef.current.clear();
+            await load();
+            window.dispatchEvent(new CustomEvent("students-updated"));
+          }}
+        />
 
         <Dialog open={open} onOpenChange={setOpen}><DialogContent><DialogHeader><DialogTitle>{t("add_student")}</DialogTitle></DialogHeader><div className="grid gap-4"><Input value={fullName} onChange={(event) => setFullName(event.target.value)} placeholder={t("full_name")} autoFocus /><Select value={newClassId} onValueChange={setNewClassId}><SelectTrigger><SelectValue placeholder={t("select_class")} /></SelectTrigger><SelectContent>{sortedClasses.map((item) => <SelectItem key={item.id} value={item.id}>{item.name}</SelectItem>)}</SelectContent></Select></div><DialogFooter><Button variant="outline" onClick={() => setOpen(false)}>{t("cancel")}</Button><Button onClick={create}>{t("create")}</Button></DialogFooter></DialogContent></Dialog>
 

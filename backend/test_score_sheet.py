@@ -196,6 +196,12 @@ def test_international_route_writes_only_selected_quiz_and_rejects_practical(mon
 
 def test_arabic_route_uses_student_raw_max_and_never_writes_practical(monkeypatch):
     arabic_scores = FakeCollection()
+
+    class _NoRows:
+        async def to_list(self, _limit):
+            return []
+
+    arabic_scores.find = lambda *_args, **_kwargs: _NoRows()
     monkeypatch.setattr(server, "db", SimpleNamespace(arabic_quarter_scores=arabic_scores))
 
     async def fake_payload(*_args, **_kwargs):

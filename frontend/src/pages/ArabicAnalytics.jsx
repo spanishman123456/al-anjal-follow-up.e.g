@@ -10,8 +10,8 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { api, getLocalizedApiErrorMessage } from "@/lib/api";
-import { displayQuarterNumber } from "@/lib/academicScope";
-import { formatArabicScore } from "@/lib/arabicGrading";
+import { ARABIC_PERIOD_WEEKS, arabicPeriodLabel } from "@/lib/academicScope";
+import { formatArabicScore, getArabicFieldMaximum } from "@/lib/arabicGrading";
 import { useTranslations } from "@/lib/i18n";
 import { PERFORMANCE_CHART_COLORS } from "@/lib/performanceBadges";
 import { sortByClassOrder } from "@/lib/utils";
@@ -40,7 +40,7 @@ export default function ArabicAnalytics({ variant = "analytics" }) {
   const { language, semester, quarter, academicYear, classes = [] } = useOutletContext();
   const t = useTranslations(language);
   const sem = semNumber(semester);
-  const displayQuarter = displayQuarterNumber(semester, quarter);
+  const periodLabel = arabicPeriodLabel(t, semester);
   const [selectedClassId, setSelectedClassId] = useState("all");
   const [selectedStudentId, setSelectedStudentId] = useState("all");
   const [data, setData] = useState(null);
@@ -168,7 +168,7 @@ export default function ArabicAnalytics({ variant = "analytics" }) {
   const rawTestData = useMemo(() => SCORE_FIELDS.map((field) => {
     const percentages = scopedStudents.flatMap((student) => {
       const score = student[field];
-      const maximum = Number(student.exam_raw_max);
+      const maximum = getArabicFieldMaximum(field, student);
       return score == null || !maximum ? [] : [(Number(score) / maximum) * 100];
     });
     return { name: t(field), score: numericAverage(percentages) ?? 0, maximum: 100 };
@@ -198,9 +198,9 @@ export default function ArabicAnalytics({ variant = "analytics" }) {
       return [...exams, {
         key: "weeks",
         label: copy.weeksCoverage,
-        percentage: Math.min(100, ((Number(selectedStudent.weeks_with_scores) || 0) / 9) * 100),
+        percentage: Math.min(100, ((Number(selectedStudent.weeks_with_scores) || 0) / ARABIC_PERIOD_WEEKS) * 100),
         completed: Number(selectedStudent.weeks_with_scores) || 0,
-        possible: 9,
+        possible: ARABIC_PERIOD_WEEKS,
       }];
     }
     return SCORE_FIELDS.map((field) => {
@@ -235,7 +235,7 @@ export default function ArabicAnalytics({ variant = "analytics" }) {
       const url = URL.createObjectURL(response.data);
       const anchor = document.createElement("a");
       anchor.href = url;
-      anchor.download = `${isReports ? "arabic-report" : "arabic-analytics"}-${academicYear}-q${displayQuarter}.${format === "excel" ? "xlsx" : "pdf"}`;
+      anchor.download = `${isReports ? "arabic-report" : "arabic-analytics"}-${academicYear}-period${sem}.${format === "excel" ? "xlsx" : "pdf"}`;
       anchor.click();
       URL.revokeObjectURL(url);
     } catch {
@@ -248,7 +248,7 @@ export default function ArabicAnalytics({ variant = "analytics" }) {
   return <div className="analytics-dashboard space-y-6" data-testid={pageTestId}>
     <DashboardPageHeader
       title={t(isReports ? "reports" : "analytics")}
-      subtitle={`${t("arabic_section")} · ${academicYear} · Q${displayQuarter}`}
+      subtitle={`${t("arabic_section")} · ${academicYear} · ${periodLabel}`}
       description={t(isReports ? "arabic_reports_description" : "arabic_analytics_description")}
       metaItems={[t("arabic_weekly_40"), `${t("tests_total")} /60`, t("quarter_total_100")]}
       actions={<Button variant="secondary" onClick={() => download("pdf")} data-testid={`${pageTestId}-hero-pdf`}><Download className="me-2 h-4 w-4" />PDF</Button>}
@@ -313,7 +313,7 @@ export default function ArabicAnalytics({ variant = "analytics" }) {
       </ChartCard>
 
       <div className="grid gap-6 xl:grid-cols-3">
-        <InsightPanel title={copy.insightTitle} badge={selectedStudent ? selectedStudent.full_name : `${t("arabic_section")} Q${displayQuarter}`} className="xl:col-span-1">
+        <InsightPanel title={copy.insightTitle} badge={selectedStudent ? selectedStudent.full_name : `${t("arabic_section")} · ${periodLabel}`} className="xl:col-span-1">
           <InsightRow icon={selectedStudent ? Target : TrendingUp} tone="text-emerald-500" text={(selectedStudent ? copy.insightStudent : copy.insightAverage).replace("{student}", selectedStudent?.full_name || "").replace("{value}", formatArabicScore(selectedStudent?.quarter_total ?? scopeAverage))} />
           <InsightRow icon={CheckCircle2} tone="text-cyan-500" text={copy.insightCompletion.replace("{value}", formatPercent(selectedStudent ? numericAverage(completionItems.map((item) => item.percentage)) : data.completion_percentage))} />
           <InsightRow icon={AlertTriangle} tone="text-amber-500" text={copy.insightSupport.replace("{count}", String(supportStudents.length))} />
@@ -329,7 +329,7 @@ export default function ArabicAnalytics({ variant = "analytics" }) {
       </div>
 
       <ChartCard title={t("detailed_analysis")} subtitle={copy.rawTestsHint} span="full" testId="arabic-detailed-analysis">
-        <div className="overflow-x-auto"><table className="w-full min-w-[1320px] text-sm"><thead className="bg-[#10162A] text-white"><tr><th className="p-3 text-start">{t("student")}</th><th className="p-3 text-start">{t("class")}</th><th className="p-3 text-center">{t("continuous_assessment")} /40</th>{SCORE_FIELDS.map((field) => <th key={field} className="p-3 text-center">{t(field)}</th>)}<th className="p-3 text-center">{t("best_theory")} /20</th><th className="p-3 text-center">{t("practical_weighted")} /40</th><th className="p-3 text-center">/100</th><th className="p-3 text-center">{t("performance_level")}</th></tr></thead><tbody>{scopedStudents.map((student) => <tr key={student.id} className="border-b"><td className="p-3 font-semibold">{student.full_name}</td><td className="p-3">{student.class_name}</td><td className="p-3 text-center">{formatArabicScore(student.continuous_total)}</td>{SCORE_FIELDS.map((field) => <td key={field} className="p-3 text-center">{student[field] == null ? "—" : `${formatArabicScore(student[field])}/${student.exam_raw_max}`}</td>)}<td className="p-3 text-center">{formatArabicScore(student.best_theory_weighted)}</td><td className="p-3 text-center">{formatArabicScore(student.practical_weighted)}</td><td className="p-3 text-center font-bold">{formatArabicScore(student.quarter_total)}</td><td className="p-3 text-center"><PerformanceLevelBadge level={student.performance_level} label={t(student.performance_level)} /></td></tr>)}</tbody></table></div>
+        <div className="overflow-x-auto"><table className="w-full min-w-[1320px] text-sm"><thead className="bg-[#10162A] text-white"><tr><th className="p-3 text-start">{t("student")}</th><th className="p-3 text-start">{t("class")}</th><th className="p-3 text-center">{t("continuous_assessment")} /40</th>{SCORE_FIELDS.map((field) => <th key={field} className="p-3 text-center">{t(field)}</th>)}<th className="p-3 text-center">{t("best_theory")} /20</th><th className="p-3 text-center">{t("practical_weighted")} /40</th><th className="p-3 text-center">/100</th><th className="p-3 text-center">{t("performance_level")}</th></tr></thead><tbody>{scopedStudents.map((student) => <tr key={student.id} className="border-b"><td className="p-3 font-semibold">{student.full_name}</td><td className="p-3">{student.class_name}</td><td className="p-3 text-center">{formatArabicScore(student.continuous_total)}</td>{SCORE_FIELDS.map((field) => <td key={field} className="p-3 text-center">{student[field] == null ? "—" : `${formatArabicScore(student[field])}/${getArabicFieldMaximum(field, student)}`}</td>)}<td className="p-3 text-center">{formatArabicScore(student.best_theory_weighted)}</td><td className="p-3 text-center">{formatArabicScore(student.practical_weighted)}</td><td className="p-3 text-center font-bold">{formatArabicScore(student.quarter_total)}</td><td className="p-3 text-center"><PerformanceLevelBadge level={student.performance_level} label={t(student.performance_level)} /></td></tr>)}</tbody></table></div>
       </ChartCard>
 
       <div className="rounded-2xl border bg-card p-5 text-sm leading-7 text-muted-foreground" data-testid="arabic-analytics-formula-note">

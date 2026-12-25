@@ -12,6 +12,7 @@ import re
 import unicodedata
 from collections import Counter, defaultdict
 from datetime import date, datetime
+from difflib import SequenceMatcher
 from typing import Any, Callable, Dict, Iterable, List, Tuple
 
 import pandas as pd
@@ -296,6 +297,169 @@ def match_score_rows(
         "invalid_rows": invalid_rows[:20],
     }
     return summary, matches
+
+
+def _roster_letters(value: Any) -> str:
+    """Compare names that Noor and the site spell slightly differently."""
+    text = unicodedata.normalize("NFKC", str(value or "")).strip().lower()
+    text = re.sub(r"[\u064b-\u065f\u0670\u06d6-\u06ed\u0640]", "", text)
+    text = text.translate(str.maketrans({
+        "أ": "ا", "إ": "ا", "آ": "ا", "ٱ": "ا", "ى": "ي", "ة": "ه", "ؤ": "و", "ئ": "ي", "ء": "",
+    }))
+    words = [re.sub(r"[^\w]|\d|_", "", word) for word in text.split()]
+    return " ".join(word for word in words if word and word not in ("بن", "ابن"))
+
+
+def _roster_entry(cells: Iterable[Any]) -> Dict[str, str] | None:
+    """Pick the student name (and identity number, if present) out of one list row."""
+    name, number = "", ""
+    for cell in cells:
+        if cell is None or (isinstance(cell, float) and pd.isna(cell)):
+            continue
+        text = str(cell).strip()
+        digits = normalize_student_number(cell)
+        if len(digits) == 10 and not _roster_letters(text):
+            number = digits
+            continue
+        text = re.sub(r"^[\d٠-٩]+\s*[-.)ـ:]*\s*", "", text).strip()
+        if normalize_header(text) in NAME_HEADERS:
+            return None
+        if len(_roster_letters(text).split()) >= 2 and len(text) > len(name):
+            name = text
+    return {"name": name, "student_number": number} if name else None
+
+
+def parse_roster_text(text: str) -> List[Dict[str, str]]:
+    """Read a pasted class list: one student per line, numbering and extra columns allowed."""
+    entries = [_roster_entry(line.split("\t")) for line in str(text or "")[:200000].splitlines()]
+    found = [entry for entry in entries if entry]
+    if not found:
+        raise ScoreSheetError("roster_order_no_names")
+    return found
+
+
+def read_roster_list(content: bytes, filename: str) -> List[Dict[str, str]]:
+    """Read the student-name column, in file order, from a Noor class list."""
+    lowered = (filename or "").lower()
+    if not lowered.endswith((".xlsx", ".xls", ".csv")):
+        raise ScoreSheetError("score_sheet_file_type")
+    if not content or len(content) > MAX_UPLOAD_BYTES:
+        raise ScoreSheetError("score_sheet_file_size")
+    frames: List[pd.DataFrame] = []
+    try:
+        if lowered.endswith(".csv"):
+            frames.append(pd.read_csv(io.BytesIO(content), header=None, dtype=object))
+        elif content.lstrip()[:1] == b"<":
+            # Some portals export an HTML table with an .xls name.
+            frames.extend(pd.read_html(io.BytesIO(content), header=None))
+        else:
+            engine = "xlrd" if content[:4] == b"\xd0\xcf\x11\xe0" else "openpyxl"
+            book = pd.ExcelFile(io.BytesIO(content), engine=engine)
+            frames.extend(book.parse(sheet, header=None, dtype=object) for sheet in book.sheet_names)
+    except Exception as exc:
+        raise ScoreSheetError("score_sheet_invalid_file") from exc
+
+    for frame in frames:
+        rows = frame.values.tolist()
+        for index, row in enumerate(rows[:40]):
+            columns = [
+                position for position, cell in enumerate(row)
+                if isinstance(cell, str) and normalize_header(cell) in NAME_HEADERS
+            ]
+            if not columns:
+                continue
+            # Merged headings can sit a column away from the names under them.
+            for column in sorted(range(len(row)), key=lambda position: abs(position - columns[0]))[:4]:
+                entries = []
+                for body in rows[index + 1:]:
+                    number = next((
+                        normalize_student_number(cell) for cell in body
+                        if len(normalize_student_number(cell)) == 10 and not _roster_letters(cell if isinstance(cell, str) else "")
+                    ), "")
+                    entry = _roster_entry([body[column]])
+                    if entry:
+                        entries.append({**entry, "student_number": number})
+                if entries:
+                    return entries
+    raise ScoreSheetError("roster_order_missing_name_column")
+
+
+def match_roster_order(entries: List[Dict[str, str]], students: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Match list lines to one class. Inexact matches are flagged so a person confirms them."""
+    by_number: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    by_name: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    for student in students:
+        number = normalize_student_number(student.get("student_number"))
+        if number:
+            by_number[number].append(student)
+        for key in {_roster_letters(student.get("full_name")), _roster_letters(student.get("alt_full_name"))}:
+            if key:
+                by_name[key].append(student)
+
+    resolved: List[Dict[str, Any] | None] = []
+    ambiguous: List[str] = []
+    for entry in entries:
+        found = by_number.get(entry.get("student_number") or "", [])
+        if len(found) != 1:
+            found = by_name.get(_roster_letters(entry["name"]), [])
+        if len(found) > 1:
+            ambiguous.append(entry["name"])
+        resolved.append(found[0] if len(found) == 1 else None)
+
+    approximate: set = set()
+    taken = {student["id"] for student in resolved if student}
+    suggestions: Dict[int, Dict[str, Any]] = {}
+    for index, entry in enumerate(entries):
+        if resolved[index] or entry["name"] in ambiguous:
+            continue
+        wanted = _roster_letters(entry["name"])
+        scored = []
+        for student in students:
+            if student["id"] in taken:
+                continue
+            candidate = _roster_letters(student.get("full_name"))
+            short, long = sorted((wanted.split(), candidate.split()), key=len)
+            contained = len(short) >= 3 and short[0] == long[0] and not Counter(short) - Counter(long)
+            scored.append((1.0 if contained else SequenceMatcher(None, wanted, candidate).ratio(), student))
+        scored.sort(key=lambda item: item[0], reverse=True)
+        if scored and scored[0][0] >= 0.88 and (len(scored) == 1 or scored[0][0] - scored[1][0] >= 0.05):
+            suggestions[index] = scored[0][1]
+    claims = Counter(student["id"] for student in suggestions.values())
+    for index, student in suggestions.items():
+        if claims[student["id"]] == 1:
+            resolved[index] = student
+            approximate.add(index)
+
+    counts = Counter(student["id"] for student in resolved if student)
+    order = [
+        {
+            "student_id": student["id"],
+            "full_name": student.get("full_name"),
+            "listed_name": entries[index]["name"],
+            "approximate": index in approximate,
+        }
+        for index, student in enumerate(resolved) if student and counts[student["id"]] == 1
+    ]
+    placed = {student["id"] for student in resolved if student}
+    return {
+        "order": order,
+        "listed_count": len(entries),
+        "matched_count": len(order),
+        "approximate_count": sum(item["approximate"] for item in order),
+        "unmatched_names": [
+            entry["name"] for index, entry in enumerate(entries)
+            if not resolved[index] and entry["name"] not in ambiguous
+        ],
+        "ambiguous_names": ambiguous,
+        "duplicate_names": sorted({
+            entries[index]["name"] for index, student in enumerate(resolved)
+            if student and counts[student["id"]] > 1
+        }),
+        "not_in_list": [
+            {"student_id": student["id"], "full_name": student.get("full_name")}
+            for student in students if student["id"] not in placed
+        ],
+    }
 
 
 def _excel_value(value: Any) -> Any:

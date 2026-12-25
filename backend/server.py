@@ -1,6 +1,6 @@
 import time
 
-from fastapi import FastAPI, APIRouter, UploadFile, File, HTTPException, Query, Depends, status, Request
+from fastapi import FastAPI, APIRouter, UploadFile, File, Form, HTTPException, Query, Depends, status, Request
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from fastapi.responses import StreamingResponse, FileResponse
 from fastapi.middleware.gzip import GZipMiddleware
@@ -86,7 +86,9 @@ from lesson_plan_service import (
 )
 from remedial_report import build_remedial_snapshot, render_remedial_pdf
 from calendar_pdf_import import CalendarImportError, parse_anjal_calendar_pdf, select_calendar_for_date
-from score_sheet import ScoreSheetError, match_score_rows, read_score_sheet
+from score_sheet import (
+    ScoreSheetError, match_roster_order, match_score_rows, parse_roster_text, read_roster_list, read_score_sheet,
+)
 from starlette.concurrency import run_in_threadpool
 
 # MongoDB: lazy init so `import server` / offline PDF tests do not resolve mongodb+srv at import time.
@@ -3142,9 +3144,9 @@ def create_arabic_raw_tests_chart(students: List[Dict[str, Any]], lang: str = "e
     values: List[float] = []
     for field, _ in fields:
         normalized = [
-            float(row[field]) * 100 / float(row.get("exam_raw_max") or 0)
+            float(row[field]) * 100 / arabic_field_raw_max(row, field)
             for row in students
-            if row.get(field) is not None and float(row.get("exam_raw_max") or 0) > 0
+            if row.get(field) is not None and arabic_field_raw_max(row, field) > 0
         ]
         values.append(_arabic_report_average(normalized) or 0)
     if not students or not any(value > 0 for value in values):
@@ -4869,6 +4871,9 @@ async def send_sms_notification(event_type: str, variables: Dict[str, Any]):
 
 SCHOOL_SECTION_INTERNATIONAL = "international"
 SCHOOL_SECTION_ARABIC = "arabic"
+# Students without a chosen position come after those who have one, alphabetically.
+# Same default the startup migration gives to older records.
+ROSTER_ORDER_UNSET = 100
 SCHOOL_SECTIONS = {SCHOOL_SECTION_INTERNATIONAL, SCHOOL_SECTION_ARABIC}
 
 
@@ -5116,6 +5121,15 @@ ARABIC_SCORE_FIELDS = (*ARABIC_CONTINUOUS_LIMITS.keys(), *ARABIC_EXAM_FIELDS)
 # The /60 exam block: the better theory attempt carries /20 and the practical /40.
 ARABIC_BEST_THEORY_WEIGHT = 20.0
 ARABIC_PRACTICAL_WEIGHT = 40.0
+ARABIC_THEORY_FIELDS = ("theory_test_1", "theory_test_2")
+# Primary theory tests are written out of 20. They used to be out of 10, so every
+# mark saved on the /20 scale carries a "<field>_raw_max" marker; a primary mark
+# without one is an older /10 mark and is scaled when read, never rewritten.
+ARABIC_PRIMARY_THEORY_RAW_MAX = 20.0
+# One Arabic grading period covers a whole semester. Rows are still stored under
+# the two original quarter keys, so marks recorded earlier stay exactly in place.
+ARABIC_PERIOD_WEEKS = 19
+ARABIC_STORAGE_QUARTERS = (1, 2)
 
 
 def arabic_educational_stage_for_grade(grade: Any) -> str:
@@ -5147,6 +5161,54 @@ def arabic_exam_raw_max_for_grade(grade: Any, override: Optional[float] = None) 
     return 20.0
 
 
+def arabic_theory_raw_max_for_grade(grade: Any, override: Optional[float] = None) -> float:
+    """Raw maximum of a theory attempt; the practical keeps arabic_exam_raw_max_for_grade."""
+    if arabic_educational_stage_for_grade(grade) == "primary":
+        return ARABIC_PRIMARY_THEORY_RAW_MAX
+    return arabic_exam_raw_max_for_grade(grade, override)
+
+
+def arabic_theory_on_current_scale(
+    score: Dict[str, Any], field: str, exam_raw_max: float, theory_raw_max: float
+) -> Optional[float]:
+    """Read one theory mark on today's scale without touching the stored value."""
+    value = score.get(field)
+    if value is None or theory_raw_max == exam_raw_max:
+        return value
+    stored_max = float(score.get(f"{field}_raw_max") or exam_raw_max)
+    return round(float(value) * theory_raw_max / stored_max, 2)
+
+
+def merge_arabic_period_scores(
+    score_docs: List[Dict[str, Any]], exam_raw_max: float, theory_raw_max: float
+) -> Dict[str, Any]:
+    """Combine a semester's two stored rows field by field, for reading only.
+
+    A recorded value always beats a blank one. If the same field was recorded in
+    both rows the earlier row is shown and the field is reported in
+    exam_conflicts, so nothing is averaged or dropped silently.
+    """
+    merged: Dict[str, Any] = {}
+    conflicts: List[str] = []
+    for doc in sorted(score_docs, key=lambda item: int(item.get("quarter") or 1)):
+        for field in ARABIC_SCORE_FIELDS:
+            value = (
+                arabic_theory_on_current_scale(doc, field, exam_raw_max, theory_raw_max)
+                if field in ARABIC_THEORY_FIELDS else doc.get(field)
+            )
+            if value is None:
+                continue
+            if merged.get(field) is None:
+                merged[field] = value
+            elif field in ARABIC_EXAM_FIELDS and float(merged[field]) != float(value):
+                conflicts.append(field)
+        for key in ("legacy_migration_status", "legacy_exam_backup"):
+            if merged.get(key) is None and doc.get(key) is not None:
+                merged[key] = doc[key]
+    merged["exam_conflicts"] = conflicts
+    return merged
+
+
 def validate_arabic_exam_raw_max_override(grade: Any, override: Optional[float]) -> Optional[float]:
     """Reject a stored override that doesn't apply: primary has none, others must be 15 or 20."""
     if override is None:
@@ -5161,11 +5223,28 @@ def validate_arabic_exam_raw_max_override(grade: Any, override: Optional[float])
     return float(override)
 
 
-def validate_arabic_exam_values(values: Dict[str, Any], exam_raw_max: float) -> None:
+def validate_arabic_exam_values(
+    values: Dict[str, Any], exam_raw_max: float, theory_raw_max: Optional[float] = None
+) -> None:
     for field in ARABIC_EXAM_FIELDS:
         value = values.get(field)
-        if value is not None and not 0 <= float(value) <= exam_raw_max:
-            raise ValueError(f"{field} cannot exceed {exam_raw_max:g}")
+        maximum = (theory_raw_max or exam_raw_max) if field in ARABIC_THEORY_FIELDS else exam_raw_max
+        if value is not None and not 0 <= float(value) <= maximum:
+            raise ValueError(f"{field} cannot exceed {maximum:g}")
+
+
+def arabic_field_raw_max(row: Dict[str, Any], field: str) -> float:
+    """Raw maximum behind one exam cell of a grading-payload row."""
+    if field in ARABIC_THEORY_FIELDS and row.get("theory_raw_max"):
+        return float(row["theory_raw_max"])
+    return float(row.get("exam_raw_max") or 0)
+
+
+def arabic_period_label(semester: int, lang: str = "en") -> str:
+    second = int(semester or 1) == 2
+    if _normalize_lang(lang) == "ar":
+        return "الفترة الثانية (الفصل الدراسي الثاني)" if second else "الفترة الأولى (الفصل الدراسي الأول)"
+    return "Period 2 (Semester 2)" if second else "Period 1 (Semester 1)"
 
 
 def format_arabic_score(value: Any) -> str:
@@ -5188,7 +5267,11 @@ class ArabicQuarterScoreInput(BaseModel):
 class ArabicQuarterScoresPayload(BaseModel):
     academic_year: str
     semester: int = Field(ge=1, le=2)
-    quarter: int = Field(ge=1, le=2)
+    # Accepted for older clients; an Arabic period is the whole semester.
+    quarter: int = Field(default=1, ge=1, le=2)
+    # The scale the client used for primary theory marks. A page loaded before the
+    # move to /20 does not send it, and its marks are refused instead of misread.
+    primary_theory_raw_max: Optional[float] = None
     updates: List[ArabicQuarterScoreInput]
 
 
@@ -5203,23 +5286,21 @@ class ArabicWeeklyScoreInput(BaseModel):
 class ArabicWeeklyScoresPayload(BaseModel):
     academic_year: str
     semester: int = Field(ge=1, le=2)
-    quarter: int = Field(ge=1, le=2)
-    week_number: int = Field(ge=1, le=18)
+    # Accepted for older clients; the stored quarter follows the week number.
+    quarter: int = Field(default=1, ge=1, le=2)
+    week_number: int = Field(ge=1, le=ARABIC_PERIOD_WEEKS)
     updates: List[ArabicWeeklyScoreInput]
 
 
-def arabic_week_numbers_for_quarter(quarter: int) -> List[int]:
-    if quarter == 1:
-        return list(range(1, 10))
-    if quarter == 2:
-        return list(range(10, 19))
-    raise ValueError("Arabic quarter must be 1 or 2")
+def arabic_period_week_numbers() -> List[int]:
+    return list(range(1, ARABIC_PERIOD_WEEKS + 1))
 
 
-def validate_arabic_week_number(quarter: int, week_number: int) -> None:
-    if week_number not in arabic_week_numbers_for_quarter(quarter):
-        expected = "1-9" if quarter == 1 else "10-18"
-        raise ValueError(f"Week {week_number} is outside the Arabic quarter range {expected}")
+def arabic_storage_quarter_for_week(week_number: int) -> int:
+    """Quarter key a week is stored under: 1-9 stay in quarter 1, 10-19 in quarter 2."""
+    if week_number not in arabic_period_week_numbers():
+        raise ValueError(f"Week {week_number} is outside the Arabic period range 1-{ARABIC_PERIOD_WEEKS}")
+    return 1 if week_number <= 9 else 2
 
 
 def arabic_weekly_continuous_summary(score_docs: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -5265,9 +5346,11 @@ def arabic_score_summary(
     exam_raw_max: float = 10.0,
     continuous_total_override: Optional[float] = None,
     continuous_has_data: Optional[bool] = None,
+    theory_raw_max: Optional[float] = None,
 ) -> Dict[str, Any]:
-    """Calculate the isolated Arabic /100 quarter, including the derived weekly /40 average."""
+    """Calculate the isolated Arabic /100 period, including the derived weekly /40 average."""
     source = score or {}
+    theory_raw_max = theory_raw_max or exam_raw_max
     if exam_raw_max not in (10, 15, 20, 10.0, 15.0, 20.0):
         raise ValueError("Arabic exam raw maximum must be 10, 15, or 20")
     entered_fields = [key for key in ARABIC_SCORE_FIELDS if source.get(key) is not None]
@@ -5285,7 +5368,7 @@ def arabic_score_summary(
     best_theory_raw = max(theory_values) if theory_values else None
     practical_raw = float(source["practical_test"]) if source.get("practical_test") is not None else None
     best_theory_weighted = (
-        best_theory_raw / exam_raw_max * ARABIC_BEST_THEORY_WEIGHT if best_theory_raw is not None else None
+        best_theory_raw / theory_raw_max * ARABIC_BEST_THEORY_WEIGHT if best_theory_raw is not None else None
     )
     practical_weighted = (
         practical_raw / exam_raw_max * ARABIC_PRACTICAL_WEIGHT if practical_raw is not None else None
@@ -5300,6 +5383,7 @@ def arabic_score_summary(
         "quarter_total": total,
         "performance_level": classify_arabic_quarter_total(total),
         "exam_raw_max": exam_raw_max,
+        "theory_raw_max": theory_raw_max,
         "best_theory_raw": best_theory_raw,
         "best_theory_weighted": best_theory_weighted,
         "practical_weighted": practical_weighted,
@@ -6225,7 +6309,10 @@ async def create_student(payload: StudentCreate, current_user: Dict[str, Any] = 
     if student_data.get("chapter_test2_practical") is not None:
         student_data["chapter_test2"] = student_data.get("chapter_test2_practical")
     student_record = StudentRecord(**student_data)
-    await db.students.insert_one(student_record.model_dump())
+    student_document = student_record.model_dump()
+    if record_school_section(student_document) == SCHOOL_SECTION_ARABIC:
+        student_document["sort_order"] = ROSTER_ORDER_UNSET
+    await db.students.insert_one(student_document)
     if week_id:
         score = StudentScoreRecord(
             student_id=student_record.id,
@@ -6912,6 +6999,9 @@ async def transfer_student(student_id: str, payload: StudentTransferRequest, cur
         "class_name": class_doc["name"],
         "updated_at": iso_now(),
     }
+    if record_school_section(class_doc) == SCHOOL_SECTION_ARABIC:
+        # A position taken from the old class list means nothing in the new one.
+        update_data["sort_order"] = ROSTER_ORDER_UNSET
     result = await db.students.find_one_and_update(
         {"id": student_id}, {"$set": update_data}, return_document=True
     )
@@ -7445,6 +7535,11 @@ def _remedial_source_label(
             else "Diagnostic Test" if school_section == SCHOOL_SECTION_ARABIC
             else "Pre-Test"
         )
+    if school_section == SCHOOL_SECTION_ARABIC:
+        period = arabic_period_label(semester, lang)
+        if source_type == "quarter_exams":
+            return f"اختبارات {period}" if lang == "ar" else f"{period} Tests"
+        return f"إجمالي درجات {period}" if lang == "ar" else f"{period} Total"
     display_quarter = quarter + 2 if semester == 2 else quarter
     if lang == "ar":
         if source_type == "quarter_exams":
@@ -7488,7 +7583,10 @@ async def _build_remedial_baseline_snapshot(
         record_school_section(record) != school_section
         or record.get("academic_year") != academic_year
         or int(record.get("semester") or 0) != semester
-        or int(record.get("quarter") or 0) != quarter
+        or (
+            school_section != SCHOOL_SECTION_ARABIC
+            and int(record.get("quarter") or 0) != quarter
+        )
     ):
         raise HTTPException(status_code=409, detail="remedial_source_scope_mismatch")
     if class_id and class_id not in set(record.get("class_ids") or []):
@@ -7556,32 +7654,20 @@ async def _build_remedial_fixed_snapshot(
     rows: List[Dict[str, Any]] = []
     maximum: float
     if school_section == SCHOOL_SECTION_ARABIC:
-        if source_type == "semester_total":
-            first, second = await asyncio.gather(
-                build_arabic_grading_payload(academic_year, semester, 1, class_id, current_user),
-                build_arabic_grading_payload(academic_year, semester, 2, class_id, current_user),
-            )
-            second_map = {item["id"]: item for item in second.get("students") or []}
-            for item in first.get("students") or []:
-                other = second_map.get(item["id"])
-                q1 = item.get("quarter_total")
-                q2 = other.get("quarter_total") if other else None
-                rows.append({**item, "score": round(float(q1) + float(q2), 2) if q1 is not None and q2 is not None else None})
-            classes = first.get("classes") or classes
-            maximum = 200.0
-        else:
-            payload = await build_arabic_grading_payload(
-                academic_year, semester, quarter, class_id, current_user
-            )
-            classes = payload.get("classes") or classes
-            for item in payload.get("students") or []:
-                if source_type == "quarter_exams":
-                    has_exam = any(item.get(field) is not None for field in ARABIC_EXAM_FIELDS)
-                    score = item.get("tests_total") if has_exam else None
-                else:
-                    score = item.get("quarter_total")
-                rows.append({**item, "score": score})
-            maximum = 60.0 if source_type == "quarter_exams" else 100.0
+        # An Arabic period is the whole semester, so its total and the semester
+        # total are the same /100 mark.
+        payload = await build_arabic_grading_payload(
+            academic_year, semester, quarter, class_id, current_user
+        )
+        classes = payload.get("classes") or classes
+        for item in payload.get("students") or []:
+            if source_type == "quarter_exams":
+                has_exam = any(item.get(field) is not None for field in ARABIC_EXAM_FIELDS)
+                score = item.get("tests_total") if has_exam else None
+            else:
+                score = item.get("quarter_total")
+            rows.append({**item, "score": score})
+        maximum = 60.0 if source_type == "quarter_exams" else 100.0
     else:
         students = await db.students.find(
             {
@@ -7698,8 +7784,9 @@ async def list_remedial_report_sources(
     maximums = {
         "quarter_total": 100 if normalized_section == SCHOOL_SECTION_ARABIC else 50,
         "quarter_exams": 60 if normalized_section == SCHOOL_SECTION_ARABIC else 20,
-        "semester_total": 200 if normalized_section == SCHOOL_SECTION_ARABIC else 100,
     }
+    if normalized_section != SCHOOL_SECTION_ARABIC:
+        maximums["semester_total"] = 100
     sources = [
         {
             "source_type": source_type,
@@ -7715,8 +7802,9 @@ async def list_remedial_report_sources(
         "school_section": normalized_section,
         "academic_year": academic_year,
         "semester": semester,
-        "quarter": quarter,
     }
+    if normalized_section != SCHOOL_SECTION_ARABIC:
+        baseline_query["quarter"] = quarter
     if (current_user.get("role_name") or "").strip() == "Teacher":
         baseline_query["teacher_id"] = current_user.get("id")
     records = await db.baseline_assessments.find(
@@ -7934,13 +8022,13 @@ def _arabic_scope_class_query(
 async def get_arabic_weekly_scores(
     academic_year: str = Query(...),
     semester: int = Query(..., ge=1, le=2),
-    quarter: int = Query(..., ge=1, le=2),
-    week_number: int = Query(..., ge=1, le=18),
+    quarter: int = Query(default=1, ge=1, le=2),
+    week_number: int = Query(..., ge=1, le=ARABIC_PERIOD_WEEKS),
     class_id: Optional[str] = Query(default=None),
     current_user: Dict[str, Any] = Depends(get_current_user),
 ):
     try:
-        validate_arabic_week_number(quarter, week_number)
+        storage_quarter = arabic_storage_quarter_for_week(week_number)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
     classes = await db.classes.find(
@@ -7963,15 +8051,15 @@ async def get_arabic_weekly_scores(
         "student_id": {"$in": student_ids},
         "academic_year": academic_year,
         "semester": semester,
-        "quarter": quarter,
+        "quarter": {"$in": list(ARABIC_STORAGE_QUARTERS)},
     }
     current_score_docs = await db.arabic_weekly_scores.find(
-        {**score_scope, "week_number": week_number},
+        {**score_scope, "quarter": storage_quarter, "week_number": week_number},
         {"_id": 0, "student_id": 1, **{field: 1 for field in ARABIC_CONTINUOUS_LIMITS}},
     ).to_list(10000)
     current_scores = {score["student_id"]: score for score in current_score_docs}
 
-    # Calculate quarter averages inside MongoDB so this screen does not transfer and
+    # Calculate period averages inside MongoDB so this screen does not transfer and
     # loop through every historical weekly document whenever a class is selected.
     entered_expression = {
         "$or": [
@@ -8034,9 +8122,10 @@ async def get_arabic_weekly_scores(
         "academic_year": academic_year,
         "semester": semester,
         "quarter": quarter,
-        "display_quarter": quarter + 2 if semester == 2 else quarter,
+        "display_quarter": semester,
+        "period": semester,
         "week_number": week_number,
-        "week_numbers": arabic_week_numbers_for_quarter(quarter),
+        "week_numbers": arabic_period_week_numbers(),
         "classes": classes,
         "students": rows,
         "total_students": len(rows),
@@ -8049,7 +8138,7 @@ async def save_arabic_weekly_scores(
     current_user: Dict[str, Any] = Depends(get_current_user),
 ):
     try:
-        validate_arabic_week_number(payload.quarter, payload.week_number)
+        storage_quarter = arabic_storage_quarter_for_week(payload.week_number)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
     student_ids = [item.student_id for item in payload.updates]
@@ -8074,7 +8163,7 @@ async def save_arabic_weekly_scores(
                 "student_id": update.student_id,
                 "academic_year": payload.academic_year,
                 "semester": payload.semester,
-                "quarter": payload.quarter,
+                "quarter": storage_quarter,
                 "week_number": payload.week_number,
             },
             {
@@ -8084,7 +8173,7 @@ async def save_arabic_weekly_scores(
                     "class_id": student.get("class_id"),
                     "academic_year": payload.academic_year,
                     "semester": payload.semester,
-                    "quarter": payload.quarter,
+                    "quarter": storage_quarter,
                     "week_number": payload.week_number,
                     "updated_at": iso_now(),
                 },
@@ -8097,7 +8186,7 @@ async def save_arabic_weekly_scores(
     await log_user_action(
         current_user,
         "arabic_weekly_scores_save",
-        f"Saved {len(operations)} Arabic weekly score rows ({payload.academic_year} S{payload.semester} Q{payload.quarter} W{payload.week_number})",
+        f"Saved {len(operations)} Arabic weekly score rows ({payload.academic_year} S{payload.semester} W{payload.week_number})",
     )
     return {"status": "saved", "updated": len(operations)}
 
@@ -8105,7 +8194,7 @@ async def save_arabic_weekly_scores(
 async def arabic_scopes_holding_marks(
     student_ids: List[str], academic_year: str
 ) -> List[Dict[str, Any]]:
-    """Which semester/quarter of this year actually hold marks for these students.
+    """Which period (semester) of this year actually hold marks for these students.
 
     Only consulted when the requested scope came back empty. A quarter nobody has
     been marked in looks exactly like lost data on screen, so the UI needs to be
@@ -8123,31 +8212,30 @@ async def arabic_scopes_holding_marks(
                 "$or": [{field: {"$ne": None}} for field in fields],
             }},
             {"$group": {
-                "_id": {"semester": "$semester", "quarter": "$quarter"},
+                "_id": {"semester": "$semester"},
                 "students": {"$addToSet": "$student_id"},
             }},
         ]
 
-    found: Dict[Tuple[Any, Any], set] = {}
+    found: Dict[Any, set] = {}
     for collection, fields in (
         (db.arabic_quarter_scores, ARABIC_EXAM_FIELDS),
         (db.arabic_weekly_scores, tuple(ARABIC_CONTINUOUS_LIMITS)),
     ):
         for doc in await collection.aggregate(pipeline(fields)).to_list(50):
-            key = (doc["_id"].get("semester"), doc["_id"].get("quarter"))
-            found.setdefault(key, set()).update(doc["students"])
+            found.setdefault(doc["_id"].get("semester"), set()).update(doc["students"])
     return sorted(
         (
             {
                 "semester": semester,
-                "quarter": quarter,
-                "display_quarter": quarter + 2 if semester == 2 else quarter,
+                "quarter": 1,
+                "display_quarter": semester,
                 "student_count": len(ids),
             }
-            for (semester, quarter), ids in found.items()
-            if semester in (1, 2) and quarter in (1, 2) and ids
+            for semester, ids in found.items()
+            if semester in (1, 2) and ids
         ),
-        key=lambda item: (-item["student_count"], item["semester"], item["quarter"]),
+        key=lambda item: (-item["student_count"], item["semester"]),
     )
 
 
@@ -8159,6 +8247,7 @@ async def build_arabic_grading_payload(
     current_user: Dict[str, Any],
     student_id: Optional[str] = None,
 ) -> Dict[str, Any]:
+    """One Arabic period (a whole semester) out of 100; `quarter` is accepted but not used."""
     classes = await db.classes.find(
         _arabic_scope_class_query(current_user, academic_year, class_id), {"_id": 0}
     ).sort("grade", 1).to_list(500)
@@ -8187,10 +8276,11 @@ async def build_arabic_grading_payload(
             item["section"] = normalize_class_section(item.get("section")) or parse_class_name(item.get("name") or "").get("section")
             item["educational_stage"] = arabic_educational_stage_for_grade(grade)
             item["exam_raw_max"] = arabic_exam_raw_max_for_grade(grade, item.get("exam_raw_max_override"))
+            item["theory_raw_max"] = arabic_theory_raw_max_for_grade(grade, item.get("exam_raw_max_override"))
         except ValueError:
             issue = {"code": "arabic_class_grade_required", "class_id": item["id"], "class_name": item.get("name", item["id"])}
             configuration_issues.append(issue)
-            item.update(educational_stage=None, exam_raw_max=None, metadata_issue=issue["code"])
+            item.update(educational_stage=None, exam_raw_max=None, theory_raw_max=None, metadata_issue=issue["code"])
             # An empty legacy class must not break every Arabic dashboard. Once
             # students exist, however, scoring is impossible without a grade.
             if item["id"] in student_class_ids:
@@ -8201,18 +8291,20 @@ async def build_arabic_grading_payload(
             "student_id": {"$in": student_ids},
             "academic_year": academic_year,
             "semester": semester,
-            "quarter": quarter,
+            "quarter": {"$in": list(ARABIC_STORAGE_QUARTERS)},
             "school_section": SCHOOL_SECTION_ARABIC,
         },
         {"_id": 0},
     ).to_list(10000)
-    score_map = {item["student_id"]: item for item in score_docs}
+    scores_by_student: Dict[str, List[Dict[str, Any]]] = {}
+    for score_doc in score_docs:
+        scores_by_student.setdefault(score_doc["student_id"], []).append(score_doc)
     weekly_docs = await db.arabic_weekly_scores.find(
         {
             "student_id": {"$in": student_ids},
             "academic_year": academic_year,
             "semester": semester,
-            "quarter": quarter,
+            "quarter": {"$in": list(ARABIC_STORAGE_QUARTERS)},
             "school_section": SCHOOL_SECTION_ARABIC,
         },
         {"_id": 0},
@@ -8239,9 +8331,12 @@ async def build_arabic_grading_payload(
         for item in classes
     }
     for student in students:
-        score = score_map.get(student["id"], {})
         class_doc = class_map[student["class_id"]]
         exam_raw_max = class_doc["exam_raw_max"]
+        theory_raw_max = class_doc["theory_raw_max"]
+        score = merge_arabic_period_scores(
+            scores_by_student.get(student["id"], []), exam_raw_max, theory_raw_max
+        )
         weekly_summary = arabic_weekly_continuous_summary(weekly_by_student.get(student["id"], []))
         weekly_has_data = weekly_summary["continuous_total"] is not None
         calculated = arabic_score_summary(
@@ -8249,6 +8344,7 @@ async def build_arabic_grading_payload(
             exam_raw_max,
             continuous_total_override=weekly_summary["continuous_total"],
             continuous_has_data=weekly_has_data,
+            theory_raw_max=theory_raw_max,
         )
         row = {
             **student,
@@ -8256,6 +8352,7 @@ async def build_arabic_grading_payload(
             **{key: score.get(key) for key in ARABIC_SCORE_FIELDS},
             "legacy_migration_status": score.get("legacy_migration_status"),
             "legacy_exam_backup": score.get("legacy_exam_backup"),
+            "exam_conflicts": score["exam_conflicts"],
             "continuous_source": "weekly_average" if weekly_has_data else "legacy_quarter",
             "weeks_with_scores": weekly_summary["weeks_with_scores"],
             "week_totals": weekly_summary["week_totals"],
@@ -8294,7 +8391,7 @@ async def build_arabic_grading_payload(
         for row in rows
         if row.get("legacy_migration_status") == "manual_review" and row.get("practical_test") is None
     ]
-    # An empty quarter is indistinguishable from lost data on screen, and the
+    # An empty period is indistinguishable from lost data on screen, and the
     # selected term lives in the browser, so two devices can disagree about it.
     marks_elsewhere = (
         await arabic_scopes_holding_marks(student_ids, academic_year)
@@ -8308,9 +8405,15 @@ async def build_arabic_grading_payload(
         "quarter": quarter,
         "marks_elsewhere": [
             item for item in marks_elsewhere
-            if (item["semester"], item["quarter"]) != (semester, quarter)
+            if item["semester"] != semester
         ],
-        "display_quarter": quarter + 2 if semester == 2 else quarter,
+        "display_quarter": semester,
+        "period": semester,
+        "weeks_in_period": ARABIC_PERIOD_WEEKS,
+        "exam_conflicts": [
+            {"student_id": row["id"], "full_name": row.get("full_name"), "class_name": row.get("class_name"), "fields": row["exam_conflicts"]}
+            for row in rows if row["exam_conflicts"]
+        ],
         "selected_student_id": student_id,
         "selected_student_name": rows[0].get("full_name") if student_id and rows else None,
         "classes": classes,
@@ -8350,11 +8453,76 @@ async def build_arabic_grading_payload(
 async def get_arabic_grades(
     academic_year: str = Query(...),
     semester: int = Query(..., ge=1, le=2),
-    quarter: int = Query(..., ge=1, le=2),
+    quarter: int = Query(default=1, ge=1, le=2),
     class_id: Optional[str] = Query(default=None),
     current_user: Dict[str, Any] = Depends(get_current_user),
 ):
     return await build_arabic_grading_payload(academic_year, semester, quarter, class_id, current_user)
+
+
+async def arabic_exam_write_operations(
+    values_by_student: Dict[str, Dict[str, Any]],
+    academic_year: str,
+    semester: int,
+    theory_scale_by_student: Dict[str, Optional[float]],
+) -> List[UpdateOne]:
+    """Write each mark where that mark already lives, so a period never holds two copies.
+
+    A mark recorded in the second stored row is corrected there; a new mark goes to
+    the first row. Clearing blanks the field wherever it is recorded. Fields that
+    were not sent are never touched.
+    """
+    existing: Dict[Tuple[str, int], Dict[str, Any]] = {}
+    docs = await db.arabic_quarter_scores.find(
+        {
+            "student_id": {"$in": list(values_by_student)},
+            "academic_year": academic_year,
+            "semester": semester,
+            "quarter": {"$in": list(ARABIC_STORAGE_QUARTERS)},
+        },
+        {"_id": 0},
+    ).to_list(20000)
+    for doc in docs:
+        existing[(doc["student_id"], int(doc["quarter"]))] = doc
+    operations: List[UpdateOne] = []
+    for student_id, values in values_by_student.items():
+        changes: Dict[int, Dict[str, Any]] = {}
+        for field, value in values.items():
+            holding = [
+                quarter for quarter in ARABIC_STORAGE_QUARTERS
+                if existing.get((student_id, quarter), {}).get(field) is not None
+            ]
+            if value is None:
+                for quarter in holding:
+                    changes.setdefault(quarter, {})[field] = None
+                continue
+            target = changes.setdefault(holding[0] if holding else 1, {})
+            target[field] = value
+            scale = theory_scale_by_student.get(student_id)
+            if field in ARABIC_THEORY_FIELDS and scale is not None:
+                target[f"{field}_raw_max"] = scale
+        for quarter, fields in changes.items():
+            operations.append(UpdateOne(
+                {
+                    "student_id": student_id,
+                    "academic_year": academic_year,
+                    "semester": semester,
+                    "quarter": quarter,
+                },
+                {
+                    "$set": {
+                        **fields,
+                        "school_section": SCHOOL_SECTION_ARABIC,
+                        "academic_year": academic_year,
+                        "semester": semester,
+                        "quarter": quarter,
+                        "updated_at": iso_now(),
+                    },
+                    "$setOnInsert": {"id": str(uuid.uuid4()), "student_id": student_id, "created_at": iso_now()},
+                },
+                upsert=True,
+            ))
+    return operations
 
 
 @api_router.post("/arabic/grades/bulk")
@@ -8374,7 +8542,8 @@ async def save_arabic_grades(
     ).to_list(1000)
     class_map = {item["id"]: item for item in class_docs}
     assigned = _teacher_assigned_class_ids(current_user)
-    operations: List[UpdateOne] = []
+    values_by_student: Dict[str, Dict[str, Any]] = {}
+    theory_scales: Dict[str, Optional[float]] = {}
     for update in payload.updates:
         student = student_map.get(update.student_id)
         if not student or record_school_section(student) != SCHOOL_SECTION_ARABIC:
@@ -8388,54 +8557,46 @@ async def save_arabic_grades(
         if not class_doc or record_school_section(class_doc) != SCHOOL_SECTION_ARABIC:
             raise HTTPException(status_code=409, detail="Arabic student's class metadata is missing or mismatched")
         try:
-            exam_raw_max = arabic_exam_raw_max_for_grade(
-                resolve_arabic_class_grade(class_doc), class_doc.get("exam_raw_max_override")
-            )
+            class_grade = resolve_arabic_class_grade(class_doc)
+            exam_raw_max = arabic_exam_raw_max_for_grade(class_grade, class_doc.get("exam_raw_max_override"))
+            theory_raw_max = arabic_theory_raw_max_for_grade(class_grade, class_doc.get("exam_raw_max_override"))
         except ValueError:
             raise HTTPException(status_code=409, detail="arabic_class_grade_required")
+        if (
+            theory_raw_max != exam_raw_max
+            and payload.primary_theory_raw_max != theory_raw_max
+            and any(values.get(field) is not None for field in ARABIC_THEORY_FIELDS)
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="تم تحديث الموقع: الاختبار النظري أصبح من 20. حدّث الصفحة ثم أعد إدخال الدرجات. / The site was updated: theory tests are now out of 20. Refresh the page and enter the marks again.",
+            )
         try:
-            validate_arabic_exam_values(values, exam_raw_max)
+            validate_arabic_exam_values(values, exam_raw_max, theory_raw_max)
         except ValueError as exc:
             raise HTTPException(
                 status_code=422, detail=f"{exc} for {class_doc.get('name', class_doc['id'])}"
             )
-        operations.append(
-            UpdateOne(
-                {
-                    "student_id": update.student_id,
-                    "academic_year": payload.academic_year,
-                    "semester": payload.semester,
-                    "quarter": payload.quarter,
-                },
-                {
-                    "$set": {
-                        **values,
-                        "school_section": SCHOOL_SECTION_ARABIC,
-                        "academic_year": payload.academic_year,
-                        "semester": payload.semester,
-                        "quarter": payload.quarter,
-                        "updated_at": iso_now(),
-                    },
-                    "$setOnInsert": {"id": str(uuid.uuid4()), "student_id": update.student_id, "created_at": iso_now()},
-                },
-                upsert=True,
-            )
-        )
+        values_by_student[update.student_id] = values
+        theory_scales[update.student_id] = theory_raw_max if theory_raw_max != exam_raw_max else None
+    operations = await arabic_exam_write_operations(
+        values_by_student, payload.academic_year, payload.semester, theory_scales
+    )
     if operations:
         await db.arabic_quarter_scores.bulk_write(operations, ordered=False)
-    await log_user_action(current_user, "arabic_grades_save", f"Saved {len(operations)} Arabic quarter grade rows")
-    return {"status": "saved", "updated": len(operations)}
+    await log_user_action(current_user, "arabic_grades_save", f"Saved Arabic grades for {len(values_by_student)} students")
+    return {"status": "saved", "updated": len(values_by_student)}
 
 
 @api_router.delete("/arabic/grades")
 async def clear_arabic_class_grades(
     academic_year: str = Query(...),
     semester: int = Query(..., ge=1, le=2),
-    quarter: int = Query(..., ge=1, le=2),
+    quarter: int = Query(default=1, ge=1, le=2),
     class_id: str = Query(..., min_length=1),
     current_user: Dict[str, Any] = Depends(get_current_user),
 ):
-    """Delete one Arabic class's saved grade rows for one exact academic term."""
+    """Delete one Arabic class's saved test marks for one whole period; weekly marks stay."""
     class_doc = await db.classes.find_one(
         {"$and": [school_section_query(SCHOOL_SECTION_ARABIC, academic_year), {"id": class_id}]},
         {"_id": 0, "id": 1, "name": 1},
@@ -8462,7 +8623,7 @@ async def clear_arabic_class_grades(
                 "student_id": {"$in": student_ids},
                 "academic_year": academic_year,
                 "semester": semester,
-                "quarter": quarter,
+                "quarter": {"$in": list(ARABIC_STORAGE_QUARTERS)},
             }
         )
         deleted = result.deleted_count
@@ -8470,7 +8631,7 @@ async def clear_arabic_class_grades(
         current_user,
         "arabic_grades_clear_class",
         f"Cleared {deleted} Arabic grade rows for {class_doc.get('name', class_id)} "
-        f"({academic_year} S{semester} Q{quarter})",
+        f"({academic_year} S{semester})",
     )
     return {
         "status": "cleared",
@@ -8481,29 +8642,84 @@ async def clear_arabic_class_grades(
     }
 
 
+@api_router.post("/arabic/roster-order")
+async def set_arabic_roster_order(
+    academic_year: str = Form(...),
+    class_id: str = Form(...),
+    names: str = Form(default=""),
+    apply: bool = Form(default=False),
+    file: Optional[UploadFile] = File(default=None),
+    current_user: Dict[str, Any] = Depends(get_current_user),
+):
+    """Preview, then apply, the order of the Noor class list to one Arabic class.
+
+    Only students.sort_order is ever written: no name, class or mark is changed.
+    """
+    classes = await db.classes.find(
+        _arabic_scope_class_query(current_user, academic_year, class_id), {"_id": 0}
+    ).to_list(1)
+    if not classes:
+        raise HTTPException(status_code=404, detail="roster_order_class_not_found")
+    try:
+        if file is not None:
+            entries = await run_in_threadpool(read_roster_list, await file.read(), file.filename or "")
+        else:
+            entries = parse_roster_text(names)
+    except ScoreSheetError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    students = await db.students.find(
+        {"$and": [school_section_query(SCHOOL_SECTION_ARABIC, academic_year), {"class_id": class_id}]},
+        {"_id": 0, "id": 1, "full_name": 1, "alt_full_name": 1, "student_number": 1, "sort_order": 1},
+    ).sort([("sort_order", 1), ("full_name", 1)]).to_list(1000)
+    plan = match_roster_order(entries, students)
+    response = {**plan, "class_name": classes[0].get("name"), "applied": False}
+    if not apply:
+        return response
+    if not plan["order"]:
+        raise HTTPException(status_code=422, detail="roster_order_no_matches")
+    if plan["duplicate_names"] or plan["ambiguous_names"]:
+        raise HTTPException(status_code=409, detail="roster_order_needs_review")
+    ordered_ids = [item["student_id"] for item in plan["order"]] + [item["student_id"] for item in plan["not_in_list"]]
+    await db.students.bulk_write(
+        [
+            UpdateOne({"id": student_id, "class_id": class_id}, {"$set": {"sort_order": position}})
+            for position, student_id in enumerate(ordered_ids, start=1)
+        ],
+        ordered=False,
+    )
+    await log_user_action(
+        current_user,
+        "arabic_roster_order",
+        f"Set Noor order for {len(ordered_ids)} students in {classes[0].get('name', class_id)} ({academic_year})",
+    )
+    return {**response, "applied": True}
+
+
 def generate_arabic_grades_excel(payload: Dict[str, Any], lang: str = "en") -> bytes:
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Font, PatternFill
 
     is_ar = _normalize_lang(lang) == "ar"
+    theory_maxima = {arabic_field_raw_max(row, "theory_test_1") for row in payload["students"]}
+    theory_suffix = f"/{next(iter(theory_maxima)):g}" if len(theory_maxima) == 1 else ("(خام)" if is_ar else "(Raw)")
     labels = {
         "student": "الطالب" if is_ar else "Student",
         "class": "الفصل" if is_ar else "Class",
         "continuous_total": "متوسط أعمال السنة /40" if is_ar else "Continuous Average /40",
         "weeks_with_scores": "الأسابيع المرصودة" if is_ar else "Weeks Recorded",
-        "exam_raw_max": "الحد الأعلى للاختبار الخام" if is_ar else "Raw Exam Maximum",
-        "theory_test_1": "الاختبار النظري 1 (خام)" if is_ar else "Theory Test 1 (Raw)",
-        "theory_test_2": "الاختبار النظري 2 (خام)" if is_ar else "Theory Test 2 (Raw)",
+        "exam_raw_max": "الحد الأعلى للعملي الخام" if is_ar else "Raw Practical Maximum",
+        "theory_test_1": f"الاختبار النظري 1 {theory_suffix}" if is_ar else f"Theory Test 1 {theory_suffix}",
+        "theory_test_2": f"الاختبار النظري 2 {theory_suffix}" if is_ar else f"Theory Test 2 {theory_suffix}",
         "practical_test": "الاختبار العملي (خام)" if is_ar else "Practical Test (Raw)",
         "best_theory_weighted": "أفضل نظري /20" if is_ar else "Best Theory /20",
         "practical_weighted": "العملي الموزون /40" if is_ar else "Practical Weighted /40",
         "tests_total": "إجمالي الاختبارات /60" if is_ar else "Exam Total /60",
-        "quarter_total": "إجمالي الربع /100" if is_ar else "Quarter Total /100",
+        "quarter_total": "إجمالي الفترة /100" if is_ar else "Period Total /100",
         "legacy_migration_status": "حالة ترحيل النموذج السابق" if is_ar else "Legacy Migration Status",
     }
     wb = Workbook()
     ws = wb.active
-    ws.title = f"Q{payload['display_quarter']}"
+    ws.title = f"{'الفترة' if is_ar else 'Period'} {payload['semester']}"
     ws.sheet_view.rightToLeft = is_ar
     headers = list(labels.keys())
     ws.append([labels[key] for key in headers])
@@ -8539,11 +8755,9 @@ def generate_arabic_grades_pdf(payload: Dict[str, Any], lang: str = "en") -> byt
     average_total = round(sum(recorded_totals) / len(recorded_totals), 2) if recorded_totals else None
     class_names = sorted({str(row.get("class_name") or "-") for row in students})
     class_scope = ", ".join(class_names) if class_names else "-"
+    period_total_label = "إجمالي الفترة /100" if code == "ar" else "Period /100"
     semester_value = int(payload.get("semester") or 1)
-    quarter_value = int(payload.get("quarter") or payload.get("display_quarter") or 1)
-    if semester_value == 2 and quarter_value > 2:
-        quarter_value -= 2
-    term_label = _pdf_term_display_label(semester_value, quarter_value, code)
+    term_label = arabic_period_label(semester_value, code)
     generated_on = datetime.now(REPORT_TIMEZONE).strftime("%Y-%m-%d %H:%M")
     tests_completed = int(payload.get("tests_completed") or sum(int(row.get("test_completion_count") or 0) for row in students))
     tests_missing = int(payload.get("tests_missing") if payload.get("tests_missing") is not None else len(students) * 3 - tests_completed)
@@ -8580,9 +8794,9 @@ def generate_arabic_grades_pdf(payload: Dict[str, Any], lang: str = "en") -> byt
     raw_test_averages: Dict[str, Optional[float]] = {}
     for field in ("theory_test_1", "theory_test_2", "practical_test"):
         normalized_values = [
-            float(row[field]) * 100 / float(row.get("exam_raw_max") or 0)
+            float(row[field]) * 100 / arabic_field_raw_max(row, field)
             for row in students
-            if row.get(field) is not None and float(row.get("exam_raw_max") or 0) > 0
+            if row.get(field) is not None and arabic_field_raw_max(row, field) > 0
         ]
         raw_test_averages[field] = _arabic_report_average(normalized_values)
     support_students = [
@@ -8604,7 +8818,7 @@ def generate_arabic_grades_pdf(payload: Dict[str, Any], lang: str = "en") -> byt
             "distribution": "توزيع مستويات الأداء",
             "distribution_sub": "تصنيف الطلاب وفق حدود أداء القسم العربي.",
             "class_average": "متوسط الدرجة حسب الفصل",
-            "class_average_sub": "متوسط إجمالي الربع من 100 لكل فصل داخل النطاق.",
+            "class_average_sub": "متوسط إجمالي الفترة من 100 لكل فصل داخل النطاق.",
             "components": "توزيع الدرجة الموزونة",
             "components_sub": "أعمال السنة من 40، وأفضل اختبار نظري من 20، والاختبار العملي من 40.",
             "raw_tests": "أداء كل اختبار على حدة",
@@ -8626,7 +8840,7 @@ def generate_arabic_grades_pdf(payload: Dict[str, Any], lang: str = "en") -> byt
     else:
         performance_text = (
             f"The recorded average is {format_arabic_score(average_total)}/100 across {len(scored)} students."
-            if average_total is not None else "No quarter totals are recorded for the selected period."
+            if average_total is not None else "No period totals are recorded for the selected period."
         )
         completion_text = f"All three tests are complete for {len(fully_tested)} of {len(students)} students."
         action_text = "Complete missing entries and review test records before final report approval."
@@ -8635,7 +8849,7 @@ def generate_arabic_grades_pdf(payload: Dict[str, Any], lang: str = "en") -> byt
             "distribution": "Performance-level distribution",
             "distribution_sub": "Students classified using the Arabic-section performance bands.",
             "class_average": "Average total by class",
-            "class_average_sub": "Average quarter total out of 100 for each class in scope.",
+            "class_average_sub": "Average period total out of 100 for each class in scope.",
             "components": "Weighted score distribution",
             "components_sub": "Continuous /40, best theory /20, and practical /40.",
             "raw_tests": "Each test performance",
@@ -8784,7 +8998,7 @@ def generate_arabic_grades_pdf(payload: Dict[str, Any], lang: str = "en") -> byt
         story.append(_pdf_engine_empty_state(code, _tr("No meaningful data is available for this section.", code)))
 
     story.append(PageBreak())
-    story.append(_pdf_engine_section_heading(_tr("Detailed Analysis", code), code, _tr("Quarter /100", code)))
+    story.append(_pdf_engine_section_heading(_tr("Detailed Analysis", code), code, period_total_label))
     story.append(Spacer(1, 8))
     if students:
         detail_header = [
@@ -8794,23 +9008,22 @@ def generate_arabic_grades_pdf(payload: Dict[str, Any], lang: str = "en") -> byt
             "العملي" if code == "ar" else "Practical",
             "أفضل نظري /20" if code == "ar" else "Best Theory /20",
             "العملي الموزون /40" if code == "ar" else "Practical /40",
-            _tr("Tests /60", code), _tr("Quarter /100", code),
+            _tr("Tests /60", code), period_total_label,
         ]
         detail_header[2] = "أعمال السنة /40" if code == "ar" else "Continuous /40"
         detail_body: List[List[Any]] = []
         for row in students:
-            raw_max = f"{float(row.get('exam_raw_max') or 15):g}"
-
-            def raw_display(value: Any) -> str:
-                return "—" if value is None else f"{format_arabic_score(value)}/{raw_max}"
+            def raw_display(field: str) -> str:
+                value = row.get(field)
+                return "—" if value is None else f"{format_arabic_score(value)}/{arabic_field_raw_max(row, field):g}"
 
             detail_body.append([
                 row.get("full_name") or "-",
                 row.get("class_name") or "-",
                 format_arabic_score(row.get("continuous_total")),
-                raw_display(row.get("theory_test_1")),
-                raw_display(row.get("theory_test_2")),
-                raw_display(row.get("practical_test")),
+                raw_display("theory_test_1"),
+                raw_display("theory_test_2"),
+                raw_display("practical_test"),
                 format_arabic_score(row.get("best_theory_weighted")),
                 format_arabic_score(row.get("practical_weighted")),
                 format_arabic_score(row.get("tests_total")),
@@ -8833,7 +9046,7 @@ def generate_arabic_grades_pdf(payload: Dict[str, Any], lang: str = "en") -> byt
         story.append(_pdf_engine_section_heading(_tr("Highest Recorded Totals", code), code))
         story.append(Spacer(1, 8))
         story.append(_pdf_engine_styled_table(
-            [[_tr("Student", code), _tr("Class", code), _tr("Quarter /100", code)]]
+            [[_tr("Student", code), _tr("Class", code), period_total_label]]
             + [[row.get("full_name") or "-", row.get("class_name") or "-", format_arabic_score(row.get("quarter_total"))] for row in top_rows],
             code,
             [280, 130, 120],
@@ -8864,7 +9077,7 @@ def generate_arabic_grades_pdf(payload: Dict[str, Any], lang: str = "en") -> byt
 async def export_arabic_report(
     academic_year: str = Query(...),
     semester: int = Query(..., ge=1, le=2),
-    quarter: int = Query(..., ge=1, le=2),
+    quarter: int = Query(default=1, ge=1, le=2),
     class_id: Optional[str] = Query(default=None),
     student_id: Optional[str] = Query(default=None),
     format: str = Query(default="pdf"),
@@ -8879,7 +9092,7 @@ async def export_arabic_report(
     extension = "xlsx" if fmt in {"excel", "xlsx"} else "pdf"
     media_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" if extension == "xlsx" else "application/pdf"
     scope_suffix = "-student" if student_id else ""
-    filename = f"arabic-section-{academic_year}-q{payload['display_quarter']}{scope_suffix}.{extension}"
+    filename = f"arabic-section-{academic_year}-period{semester}{scope_suffix}.{extension}"
     return StreamingResponse(io.BytesIO(content), media_type=media_type, headers={"Content-Disposition": f'attachment; filename="{filename}"'})
 
 
@@ -11169,7 +11382,10 @@ async def import_excel(
             create_data = {k: source_payload[k] for k in source_payload if k in StudentRecord.model_fields}
             new_record = StudentRecord(**create_data)
             if not dry_run:
-                await db.students.insert_one(new_record.model_dump())
+                new_document = new_record.model_dump()
+                if normalized_section == SCHOOL_SECTION_ARABIC:
+                    new_document["sort_order"] = ROSTER_ORDER_UNSET
+                await db.students.insert_one(new_document)
             created_students += 1
             student_id = new_record.id
             preview_record = {
@@ -11316,7 +11532,7 @@ async def import_score_sheet(
             raise HTTPException(status_code=422, detail="score_sheet_invalid_target")
         payload = await build_arabic_grading_payload(academic_year, semester, quarter, class_id, current_user)
         roster = payload.get("students") or []
-        max_score_for = lambda student: float(student["exam_raw_max"])
+        max_score_for = lambda student: arabic_field_raw_max(student, target)
         current_score_for = lambda student: student.get(target)
 
     try:
@@ -11345,29 +11561,18 @@ async def import_score_sheet(
         ]
         collection = db.student_scores
     else:
-        operations = [
-            UpdateOne(
-                {
-                    "student_id": item["student_id"],
-                    "academic_year": academic_year,
-                    "semester": semester,
-                    "quarter": quarter,
-                },
-                {
-                    "$set": {
-                        target: item["score"],
-                        "school_section": SCHOOL_SECTION_ARABIC,
-                        "academic_year": academic_year,
-                        "semester": semester,
-                        "quarter": quarter,
-                        "updated_at": iso_now(),
-                    },
-                    "$setOnInsert": {"id": str(uuid.uuid4()), "student_id": item["student_id"], "created_at": iso_now()},
-                },
-                upsert=True,
-            )
-            for item in changed
-        ]
+        roster_by_id = {student["id"]: student for student in roster}
+
+        def stored_scale(student: Dict[str, Any]) -> Optional[float]:
+            theory_max = arabic_field_raw_max(student, target)
+            return theory_max if theory_max != float(student["exam_raw_max"]) else None
+
+        operations = await arabic_exam_write_operations(
+            {item["student_id"]: {target: item["score"]} for item in changed},
+            academic_year,
+            semester,
+            {item["student_id"]: stored_scale(roster_by_id[item["student_id"]]) for item in changed},
+        )
         collection = db.arabic_quarter_scores
     if operations:
         await collection.bulk_write(operations, ordered=False)
