@@ -36,6 +36,7 @@ import {
 import { SocialLinks } from "@/components/SocialLinks";
 import { cn } from "@/lib/utils";
 import {
+  TERM_SCOPES,
   arabicPeriodLabel,
   applySemesterQuarterSelectValue,
   semesterQuarterSelectValue,
@@ -430,7 +431,7 @@ export const AppShell = ({
           <Select
             value={semesterQuarterSelectValue(semester, quarter)}
             onValueChange={(value) =>
-              applySemesterQuarterSelectValue(value, setSemester, schoolSection === "arabic" ? () => {} : setQuarter)
+              applySemesterQuarterSelectValue(value, setSemester, setQuarter)
             }
             data-testid="semester-quarter-select"
           >
@@ -441,9 +442,9 @@ export const AppShell = ({
               <SelectValue placeholder={t("select_semester_quarter")} />
             </SelectTrigger>
             <SelectContent>
-              {schoolSection === "arabic" ? [1, 2].map((number) => (
-                <SelectItem key={number} value={`semester${number}-1`} data-testid={`option-arabic-period-${number}`}>
-                  {arabicPeriodLabel(t, number)}
+              {schoolSection === "arabic" ? TERM_SCOPES.map((scope) => (
+                <SelectItem key={scope.id} value={`semester${scope.semester}-${scope.quarter}`} data-testid={`option-arabic-period-${scope.id}`}>
+                  {arabicPeriodLabel(t, scope.semester, scope.quarter)}
                 </SelectItem>
               )) : <>
               <SelectItem value="semester1-1" data-testid="option-s1-q1">

@@ -21,14 +21,13 @@ export function AcademicTermSelect({
   const { language, semester, quarter, setSemester, setQuarter, schoolSection } = useOutletContext();
   const t = useTranslations(language);
   const isArabicSection = schoolSection === "arabic";
-  const value = termScopeIdFromOutlet(semester, isArabicSection ? 1 : quarter);
-  const scopes = isArabicSection ? TERM_SCOPES.filter((scope) => scope.quarter === 1) : TERM_SCOPES;
+  const value = termScopeIdFromOutlet(semester, quarter);
 
   return (
     <Select
       value={value}
       disabled={disabled}
-      onValueChange={(id) => applyTermScopeId(id, setSemester, isArabicSection ? () => {} : setQuarter)}
+      onValueChange={(id) => applyTermScopeId(id, setSemester, setQuarter)}
     >
       <SelectTrigger
         className={cn("w-full min-w-[12rem] sm:w-48", triggerClassName)}
@@ -37,13 +36,13 @@ export function AcademicTermSelect({
         <SelectValue placeholder={t("select_semester_quarter")} />
       </SelectTrigger>
       <SelectContent>
-        {scopes.map((scope) => (
+        {TERM_SCOPES.map((scope) => (
           <SelectItem
             key={scope.id}
             value={scope.id}
             data-testid={`${testIdPrefix}-${scope.id}`}
           >
-            {isArabicSection ? arabicPeriodLabel(t, scope.semester) : t(`term_${scope.id}`)}
+            {isArabicSection ? arabicPeriodLabel(t, scope.semester, scope.quarter) : t(`term_${scope.id}`)}
           </SelectItem>
         ))}
       </SelectContent>

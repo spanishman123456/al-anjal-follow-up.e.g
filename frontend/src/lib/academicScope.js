@@ -57,14 +57,17 @@ export function quarterExamColumnLabels(t, semester, quarter) {
   };
 }
 
-/** Weeks in one Arabic period. Mirrors ARABIC_PERIOD_WEEKS in backend/server.py. */
-export const ARABIC_PERIOD_WEEKS = 19;
-
-/** Arabic section: one /100 period per semester. */
-export function arabicPeriodNumber(semester) {
-  return semester === "semester2" || Number(semester) === 2 ? 2 : 1;
+/** Arabic section: two /100 periods per semester, as in Noor. Mirrors arabic_period_week_numbers in backend/server.py. */
+export function arabicPeriodWeeks(quarter) {
+  return Number(quarter) === 2
+    ? Array.from({ length: 10 }, (_, index) => index + 10)
+    : Array.from({ length: 9 }, (_, index) => index + 1);
 }
 
-export function arabicPeriodLabel(t, semester) {
-  return t(`arabic_period_${arabicPeriodNumber(semester)}`);
+/** Sent with test marks so the server can refuse a page loaded before the split. */
+export const ARABIC_PERIODS_PER_SEMESTER = 2;
+
+export function arabicPeriodLabel(t, semester, quarter) {
+  const semesterNumber = semester === "semester2" || Number(semester) === 2 ? 2 : 1;
+  return t(`arabic_period_s${semesterNumber}p${Number(quarter) === 2 ? 2 : 1}`);
 }

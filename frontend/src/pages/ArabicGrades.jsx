@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useOutletContext } from "react-router-dom";
 import { AlertTriangle, Download, Save, Sparkles, TestTube2, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { api, getLocalizedApiErrorMessage } from "@/lib/api";
-import { arabicPeriodLabel } from "@/lib/academicScope";
+import { ARABIC_PERIODS_PER_SEMESTER, arabicPeriodLabel } from "@/lib/academicScope";
 import {
   ARABIC_EXAM_FIELDS,
   ARABIC_PRIMARY_EXAM_RAW_MAX,
@@ -28,7 +28,7 @@ import { StudentScoreClearButton } from "@/components/StudentScoreClearButton";
 const semesterNumber = (semester) => (semester === "semester2" ? 2 : 1);
 
 export default function ArabicGrades() {
-  const { language, semester, setSemester, quarter, academicYear, classes = [], schoolSection, loadClasses } = useOutletContext();
+  const { language, semester, setSemester, quarter, setQuarter, academicYear, classes = [], schoolSection, loadClasses } = useOutletContext();
   const t = useTranslations(language);
   const [classId, setClassId] = useState("all");
   const [searchTerm, setSearchTerm] = useState("");
@@ -41,10 +41,13 @@ export default function ArabicGrades() {
   const [bulkFillField, setBulkFillField] = useState(ARABIC_EXAM_FIELDS[0]);
   const [loadError, setLoadError] = useState("");
   const sem = semesterNumber(semester);
-  const periodLabel = arabicPeriodLabel(t, semester);
+  const periodLabel = arabicPeriodLabel(t, semester, quarter);
 
+  const latestLoadRef = useRef(0);
   const loadGrades = useCallback(async () => {
     if (schoolSection !== "arabic") return;
+    // A slow answer for the previous period must never replace the selected one.
+    const requestId = ++latestLoadRef.current;
     setLoading(true);
     setLoadError("");
     try {
@@ -56,6 +59,7 @@ export default function ArabicGrades() {
           class_id: classId === "all" ? undefined : classId,
         },
       });
+      if (latestLoadRef.current !== requestId) return;
       const next = response.data;
       setPayload(next);
       setValues(
@@ -67,13 +71,14 @@ export default function ArabicGrades() {
         ),
       );
     } catch (error) {
+      if (latestLoadRef.current !== requestId) return;
       const message = getLocalizedApiErrorMessage(error, t);
       setPayload(null);
       setValues({});
       setLoadError(message);
       toast.error(message);
     } finally {
-      setLoading(false);
+      if (latestLoadRef.current === requestId) setLoading(false);
     }
   }, [academicYear, classId, quarter, schoolSection, sem, t]);
 
@@ -215,6 +220,7 @@ export default function ArabicGrades() {
         academic_year: academicYear,
         semester: sem,
         quarter,
+        periods_per_semester: ARABIC_PERIODS_PER_SEMESTER,
         primary_exam_raw_max: ARABIC_PRIMARY_EXAM_RAW_MAX,
         updates,
       });
@@ -269,7 +275,7 @@ export default function ArabicGrades() {
       const url = URL.createObjectURL(response.data);
       const anchor = document.createElement("a");
       anchor.href = url;
-      anchor.download = `arabic-section-${academicYear}-period${sem}.${format === "excel" ? "xlsx" : "pdf"}`;
+      anchor.download = `arabic-section-${academicYear}-s${sem}-period${quarter}.${format === "excel" ? "xlsx" : "pdf"}`;
       anchor.click();
       URL.revokeObjectURL(url);
     } catch {
@@ -351,25 +357,18 @@ export default function ArabicGrades() {
               <div className="mt-3 flex flex-wrap gap-2">
                 {payload.marks_elsewhere.map((scope) => (
                   <Button
-                    key={scope.semester}
+                    key={`${scope.semester}-${scope.quarter}`}
                     size="sm"
                     variant="secondary"
-                    data-testid={`arabic-grades-goto-${scope.semester}`}
-                    onClick={() => setSemester(`semester${scope.semester}`)}
+                    data-testid={`arabic-grades-goto-${scope.semester}-${scope.quarter}`}
+                    onClick={() => { setSemester(`semester${scope.semester}`); setQuarter(scope.quarter); }}
                   >
                     {t("empty_term_goto")
-                      .replace("{term}", arabicPeriodLabel(t, scope.semester))
+                      .replace("{term}", arabicPeriodLabel(t, scope.semester, scope.quarter))
                       .replace("{count}", String(scope.student_count))}
                   </Button>
                 ))}
               </div>
-            </div>
-          )}
-          {(payload?.exam_conflicts?.length || 0) > 0 && (
-            <div className="mt-4 rounded-xl border-2 border-amber-400 bg-amber-50 p-4 text-sm text-amber-950 dark:border-amber-600 dark:bg-amber-950/40 dark:text-amber-100" data-testid="arabic-grades-conflicts">
-              <p className="font-semibold">{t("arabic_exam_conflicts_title")}: {payload.exam_conflicts.length}</p>
-              <p className="mt-1">{t("arabic_exam_conflicts_hint")}</p>
-              <p className="mt-1">{payload.exam_conflicts.map((item) => `${item.full_name} (${item.class_name}): ${item.fields.map((field) => t(field)).join("، ")}`).join(" · ")}</p>
             </div>
           )}
           {(payload?.migration?.manual_review_count || 0) > 0 && (

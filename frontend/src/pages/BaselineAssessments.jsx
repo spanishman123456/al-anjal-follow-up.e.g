@@ -4,7 +4,7 @@ import { BarChart3, BookOpenCheck, Download, Eraser, Pencil, Save, Sparkles, Tra
 import { toast } from "sonner";
 import { api, getLocalizedApiErrorMessage } from "@/lib/api";
 import { useTranslations } from "@/lib/i18n";
-import { displayQuarterNumber, arabicPeriodLabel, arabicPeriodNumber } from "@/lib/academicScope";
+import { displayQuarterNumber, arabicPeriodLabel } from "@/lib/academicScope";
 import { BASELINE_COLORS, baselinePercent, changedBaselineMarks, fillBaselineMarksWithMaximum, parseBaselineMark, recordedBaselineMarksToClear } from "@/lib/baselineScores";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { AcademicTermSelect } from "@/components/layout/AcademicTermSelect";
@@ -301,7 +301,7 @@ function BaselinePage({ context, view }) {
       const response = await api.get(`/baseline-assessments/${recordId}/export.${format}`, { params: { snapshot_id: snapshot.snapshot_id, lang: language, class_id: classId || undefined, student_id: includeStudent ? selected?.id : undefined }, responseType: "blob" });
       const url = URL.createObjectURL(response.data);
       const anchor = document.createElement("a"); anchor.href = url;
-      anchor.download = `baseline-${academicYear}-${schoolSection === "arabic" ? `period${arabicPeriodNumber(semester)}` : `Q${displayQuarterNumber(semester, quarter)}`}-${language}.${format}`;
+      anchor.download = `baseline-${academicYear}-${schoolSection === "arabic" ? `semester${semester === "semester2" || Number(semester) === 2 ? 2 : 1}` : `Q${displayQuarterNumber(semester, quarter)}`}-${language}.${format}`;
       document.body.appendChild(anchor); anchor.click(); anchor.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (e) {
       if (e?.response?.status === 409) { setConflict(true); toast.error(t("baseline_conflict")); }
@@ -324,7 +324,7 @@ function BaselinePage({ context, view }) {
   const labels = snapshot?.labels;
   const navQuery = recordId ? `?record=${recordId}` : "";
   return <div dir={language === "ar" ? "rtl" : "ltr"} className="space-y-6" data-testid="baseline-page">
-    <PageHeader title={t(analytics ? `${titleKey}_analytics` : titleKey)} description={t("baseline_description")} eyebrow={`${academicYear} · ${schoolSection === "arabic" ? arabicPeriodLabel(t, semester) : `Q${displayQuarterNumber(semester, quarter)}`}`} badges={["75%+ · 50%+"]} action={<div className="flex flex-wrap gap-2">
+    <PageHeader title={t(analytics ? `${titleKey}_analytics` : titleKey)} description={t("baseline_description")} eyebrow={`${academicYear} · ${schoolSection === "arabic" ? arabicPeriodLabel(t, semester, quarter) : `Q${displayQuarterNumber(semester, quarter)}`}`} badges={["75%+ · 50%+"]} action={<div className="flex flex-wrap gap-2">
       {!analytics && <Button onClick={() => setSetupOpen(!setupOpen)} disabled={busy}><BookOpenCheck className="me-2 h-4 w-4" />{t("baseline_setup")}</Button>}
       {!analytics && snapshot && <Button variant="outline" onClick={openMetadataEditor} disabled={busy || loading || dirty || conflict} data-testid="baseline-edit-record"><Pencil className="me-2 h-4 w-4" />{t("baseline_edit_record")}</Button>}
       {!analytics && snapshot && <Button variant="destructive" onClick={deleteRecord} disabled={busy || loading || dirty || conflict} data-testid="baseline-delete-record"><Trash2 className="me-2 h-4 w-4" />{t("baseline_delete_record")}</Button>}

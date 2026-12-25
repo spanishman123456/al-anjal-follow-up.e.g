@@ -118,7 +118,7 @@ export function ArabicOverview({ variant = "dashboard" }) {
   const [classId, setClassId] = useState("all");
   const [data, setData] = useState(null);
   const [loadError, setLoadError] = useState("");
-  const periodLabel = arabicPeriodLabel(t, semester);
+  const periodLabel = arabicPeriodLabel(t, semester, quarter);
 
   const load = useCallback(async () => {
     setLoadError("");
@@ -150,7 +150,7 @@ export function ArabicOverview({ variant = "dashboard" }) {
       const url = URL.createObjectURL(response.data);
       const anchor = document.createElement("a");
       anchor.href = url;
-      anchor.download = `arabic-section-${academicYear}-period${semNumber(semester)}.${format === "excel" ? "xlsx" : "pdf"}`;
+      anchor.download = `arabic-section-${academicYear}-s${semNumber(semester)}-period${quarter}.${format === "excel" ? "xlsx" : "pdf"}`;
       anchor.click();
       URL.revokeObjectURL(url);
     } catch { toast.error(t("export_failed")); }
@@ -161,7 +161,7 @@ export function ArabicOverview({ variant = "dashboard" }) {
   const showPerformanceSummary = variant === "dashboard" || variant === "analytics";
 
   return <div className="space-y-6" data-testid={`arabic-${variant}`}>
-    <PageHeader title={title} eyebrow={`${t("arabic_section")} · ${academicYear} · ${periodLabel}`} description={t("arabic_grading_description")} badges={[t("arabic_period_1"), t("arabic_period_2"), t("arabic_period_each_100")]} testIdPrefix={`arabic-${variant}`} action={<div className="flex flex-wrap gap-2"><Select value={classId} onValueChange={setClassId}><SelectTrigger className="w-52 border-white/30 bg-white/10 text-white"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="all">{t("all_classes")}</SelectItem>{classes.map((item) => <SelectItem key={item.id} value={item.id}>{item.name}</SelectItem>)}</SelectContent></Select>{variant === "reports" && <><Button variant="secondary" onClick={() => download("pdf")}><Download className="me-2 h-4 w-4" />PDF</Button><Button variant="secondary" onClick={() => download("excel")}><Download className="me-2 h-4 w-4" />Excel</Button></>}</div>} />
+    <PageHeader title={title} eyebrow={`${t("arabic_section")} · ${academicYear} · ${periodLabel}`} description={t("arabic_grading_description")} badges={[t("arabic_two_periods"), t("arabic_period_each_100")]} testIdPrefix={`arabic-${variant}`} action={<div className="flex flex-wrap gap-2"><Select value={classId} onValueChange={setClassId}><SelectTrigger className="w-52 border-white/30 bg-white/10 text-white"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="all">{t("all_classes")}</SelectItem>{classes.map((item) => <SelectItem key={item.id} value={item.id}>{item.name}</SelectItem>)}</SelectContent></Select>{variant === "reports" && <><Button variant="secondary" onClick={() => download("pdf")}><Download className="me-2 h-4 w-4" />PDF</Button><Button variant="secondary" onClick={() => download("excel")}><Download className="me-2 h-4 w-4" />Excel</Button></>}</div>} />
 
     {loadError ? <LoadErrorCard message={loadError} onRetry={load} t={t} testId={`arabic-${variant}-load-error`} /> : <>
 

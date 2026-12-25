@@ -124,7 +124,7 @@ describe("ArabicGrades smart bulk grading", () => {
     const saveButton = [...container.querySelectorAll("button")].find((button) => button.textContent.includes("حفظ الدرجات"));
     await act(async () => saveButton.click());
     expect(api.post).toHaveBeenCalledWith("/arabic/grades/bulk", {
-      academic_year: "2026-2027", semester: 1, quarter: 1, primary_exam_raw_max: 20,
+      academic_year: "2026-2027", semester: 1, quarter: 1, periods_per_semester: 2, primary_exam_raw_max: 20,
       updates: [{ student_id: "s2", theory_test_2: 19 }],
     });
   });
@@ -150,7 +150,7 @@ describe("ArabicGrades smart bulk grading", () => {
       classSelect.dispatchEvent(new Event("change", { bubbles: true }));
     });
     await act(async () => container.querySelector('[data-testid="arabic-clear-class-grades"]').click());
-    expect(container.textContent).toContain("لن تتأثر أعمال السنة الأسبوعية ولا الفصول الأخرى ولا الفترة الأخرى");
+    expect(container.textContent).toContain("لن تتأثر أعمال السنة الأسبوعية ولا الفصول الأخرى ولا الفترات الأخرى");
     await act(async () => container.querySelector('[data-testid="arabic-clear-class-grades-confirm"]').click());
     expect(api.delete).toHaveBeenCalledWith("/arabic/grades", { params: {
       academic_year: "2026-2027", semester: 1, quarter: 1, class_id: "c4a",

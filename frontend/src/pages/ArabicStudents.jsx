@@ -7,7 +7,7 @@ import {
 import { toast } from "sonner";
 import { api, BACKEND_ROOT_URL, getApiErrorMessage, getLocalizedApiErrorMessage } from "@/lib/api";
 import { useTranslations } from "@/lib/i18n";
-import { ARABIC_PERIOD_WEEKS, arabicPeriodLabel } from "@/lib/academicScope";
+import { arabicPeriodLabel, arabicPeriodWeeks } from "@/lib/academicScope";
 import { sortByClassOrder } from "@/lib/utils";
 import { getRewardSetsFromStorage, setStudentReward } from "@/lib/studentRewardsStorage";
 import { PageHeader } from "@/components/layout/PageHeader";
@@ -32,7 +32,6 @@ const CONTINUOUS_FIELDS = [
 ];
 
 const semesterNumber = (semester) => (semester === "semester2" ? 2 : 1);
-const PERIOD_WEEKS = Array.from({ length: ARABIC_PERIOD_WEEKS }, (_, index) => index + 1);
 const hasScore = (value) => value !== null && value !== undefined && value !== "";
 const weeklyTotal = (values) => {
   if (!CONTINUOUS_FIELDS.some(({ key }) => hasScore(values?.[key]))) return null;
@@ -54,7 +53,8 @@ export default function ArabicStudents() {
   const t = useTranslations(language);
   const certificateT = useTranslations("ar");
   const sem = semesterNumber(semester);
-  const [weekNumber, setWeekNumber] = useState(PERIOD_WEEKS[0]);
+  const weekNumbers = useMemo(() => arabicPeriodWeeks(quarter), [quarter]);
+  const [weekNumber, setWeekNumber] = useState(weekNumbers[0]);
   const [students, setStudents] = useState([]);
   const [values, setValues] = useState({});
   const [classId, setClassId] = useState(() => sessionStorage.getItem("arabic_students_class_id") || "all");
@@ -90,7 +90,7 @@ export default function ArabicStudents() {
   const loadAbortRef = useRef(null);
   const responseCacheRef = useRef(new Map());
 
-  useEffect(() => { setWeekNumber(PERIOD_WEEKS[0]); }, [sem]);
+  useEffect(() => { setWeekNumber(weekNumbers[0]); }, [sem, weekNumbers]);
 
   const load = useCallback(async () => {
     const requestId = ++latestLoadRequestRef.current;
@@ -452,9 +452,9 @@ export default function ArabicStudents() {
     <div className="space-y-6" data-testid="arabic-students-page">
       <PageHeader
         title={t("student_management")}
-        eyebrow={`${t("arabic_section")} · ${academicYear} · ${arabicPeriodLabel(t, semester)}`}
+        eyebrow={`${t("arabic_section")} · ${academicYear} · ${arabicPeriodLabel(t, semester, quarter)}`}
         description={t("arabic_weekly_management_description")}
-        badges={[t("arabic_weekly_40"), t("arabic_quarter_week_range").replace("{range}", `1-${ARABIC_PERIOD_WEEKS}`)]}
+        badges={[t("arabic_weekly_40"), t("arabic_quarter_week_range").replace("{range}", `${weekNumbers[0]}-${weekNumbers[weekNumbers.length - 1]}`)]}
         testIdPrefix="arabic-students"
         action={<div className="flex flex-wrap gap-2">
           <input ref={importInputRef} type="file" accept=".xlsx,.xls,.csv" className="hidden" onChange={importStudents} data-testid="arabic-students-import-input" />
@@ -470,7 +470,7 @@ export default function ArabicStudents() {
         {importSummary && <div className="rounded-2xl border border-emerald-300/60 bg-emerald-50/70 px-4 py-3 text-sm text-emerald-900 dark:border-emerald-700/60 dark:bg-emerald-950/20 dark:text-emerald-100" data-testid="arabic-import-summary">{t("student_import_summary").replace("{created}", String(importSummary.created_students || 0)).replace("{updated}", String(importSummary.updated_students || 0)).replace("{classes}", String(importSummary.created_classes || 0)).replace("{skipped}", String(importSummary.skipped_rows || 0))}</div>}
 
         <Card className="premium-active-card"><CardContent className="grid gap-4 pt-6 md:grid-cols-2 xl:grid-cols-6">
-          <Select value={String(weekNumber)} onValueChange={(value) => setWeekNumber(Number(value))}><SelectTrigger data-testid="arabic-week-filter"><SelectValue /></SelectTrigger><SelectContent>{PERIOD_WEEKS.map((week) => <SelectItem key={week} value={String(week)}>{t("week")} {week}</SelectItem>)}</SelectContent></Select>
+          <Select value={String(weekNumber)} onValueChange={(value) => setWeekNumber(Number(value))}><SelectTrigger data-testid="arabic-week-filter"><SelectValue /></SelectTrigger><SelectContent>{weekNumbers.map((week) => <SelectItem key={week} value={String(week)}>{t("week")} {week}</SelectItem>)}</SelectContent></Select>
           <Select value={classId} onValueChange={(value) => { sessionStorage.setItem("arabic_students_class_id", value); setClassId(value); }}><SelectTrigger data-testid="arabic-class-filter"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="all">{t("all_classes")}</SelectItem>{sortedClasses.map((item) => <SelectItem key={item.id} value={item.id}>{item.name}</SelectItem>)}</SelectContent></Select>
           <Input value={search} onChange={(event) => setSearch(event.target.value)} placeholder={t("search_students")} />
           <Select value={performanceFilter} onValueChange={setPerformanceFilter}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="all">{t("performance_filter")}</SelectItem><SelectItem value="on_level">{t("on_level")}</SelectItem><SelectItem value="approach">{t("approach")}</SelectItem><SelectItem value="below">{t("below")}</SelectItem><SelectItem value="no_data">{t("no_data")}</SelectItem></SelectContent></Select>

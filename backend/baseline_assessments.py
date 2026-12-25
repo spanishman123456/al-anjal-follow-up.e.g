@@ -275,7 +275,7 @@ def make_router(db, get_current_user, section_query):
     async def list_records(scope: Scope = Depends(query_scope), user=Depends(get_current_user)):
         query = scope.model_dump()
         if scope.school_section == "arabic":
-            # An Arabic period is the whole semester, so list tests saved under either quarter.
+            # Arabic diagnostic tests belong to the semester, so both of its periods list them.
             query.pop("quarter")
         if role(user) == "teacher":
             query["teacher_id"] = user["id"]

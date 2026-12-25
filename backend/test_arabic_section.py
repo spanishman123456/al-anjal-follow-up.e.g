@@ -171,7 +171,7 @@ def test_arabic_blank_quarter_stays_no_data():
     assert result["test_completion_count"] == 0
 
 
-def test_clear_arabic_grades_covers_one_class_and_one_whole_period():
+def test_clear_arabic_grades_is_limited_to_one_class_and_one_period():
     fake_db = SimpleNamespace(
         classes=_Collection([
             {"id": "c4a", "name": "رابع أ", "school_section": "arabic", "academic_year": "2026-2027"},
@@ -183,7 +183,7 @@ def test_clear_arabic_grades_covers_one_class_and_one_whole_period():
         ]),
         arabic_quarter_scores=_Collection([
             {"id": "delete", "student_id": "s1", "academic_year": "2026-2027", "semester": 1, "quarter": 1},
-            {"id": "delete-second-row", "student_id": "s1", "academic_year": "2026-2027", "semester": 1, "quarter": 2},
+            {"id": "keep-second-period", "student_id": "s1", "academic_year": "2026-2027", "semester": 1, "quarter": 2},
             {"id": "keep-term", "student_id": "s1", "academic_year": "2026-2027", "semester": 2, "quarter": 1},
             {"id": "keep-class", "student_id": "s2", "academic_year": "2026-2027", "semester": 1, "quarter": 1},
         ]),
@@ -191,9 +191,9 @@ def test_clear_arabic_grades_covers_one_class_and_one_whole_period():
     teacher = {"id": "t1", "role_name": "Teacher", "assigned_class_ids": ["c4a"]}
     with patch.object(server, "db", fake_db), patch.object(server, "log_user_action", AsyncMock()):
         result = asyncio.run(clear_arabic_class_grades("2026-2027", 1, 1, "c4a", teacher))
-    assert result["grades_deleted"] == 2
+    assert result["grades_deleted"] == 1
     assert result["students_in_scope"] == 1
-    assert {row["id"] for row in fake_db.arabic_quarter_scores.rows} == {"keep-term", "keep-class"}
+    assert {row["id"] for row in fake_db.arabic_quarter_scores.rows} == {"keep-second-period", "keep-term", "keep-class"}
 
     with patch.object(server, "db", fake_db), patch.object(server, "log_user_action", AsyncMock()), pytest.raises(HTTPException) as error:
         asyncio.run(clear_arabic_class_grades("2026-2027", 1, 1, "c4b", teacher))
@@ -467,11 +467,11 @@ class _ScopeCursor:
         groups = {}
         for row in self.rows:
             if self._matches(row, match):
-                key = row.get("semester")
+                key = (row.get("semester"), row.get("quarter"))
                 groups.setdefault(key, set()).add(row["student_id"])
         return [
-            {"_id": {"semester": semester}, "students": sorted(ids)}
-            for semester, ids in groups.items()
+            {"_id": {"semester": semester, "quarter": quarter}, "students": sorted(ids)}
+            for (semester, quarter), ids in groups.items()
         ]
 
 
@@ -513,7 +513,7 @@ def test_empty_quarter_reports_where_the_marks_actually_are(monkeypatch):
     found = asyncio.run(server.arabic_scopes_holding_marks(["s1", "s2", "s3"], "2026-2027"))
     assert found == [
         {"semester": 1, "quarter": 1, "display_quarter": 1, "student_count": 3},
-        {"semester": 2, "quarter": 1, "display_quarter": 2, "student_count": 1},
+        {"semester": 2, "quarter": 2, "display_quarter": 4, "student_count": 1},
     ]
 
 

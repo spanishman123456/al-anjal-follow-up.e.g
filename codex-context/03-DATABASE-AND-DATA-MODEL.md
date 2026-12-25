@@ -58,11 +58,12 @@ Default DB name: `school_db` (`DB_NAME`).
 
 ### Arabic periods (2026-12-25, overrides older quarter wording for the Arabic Section)
 
-- The Arabic Section has two grading periods: one per semester, each `/100`. The International Section keeps four quarters, unchanged.
-- **Storage did not change and nothing was migrated.** Weeks 1–9 are stored with `quarter: 1` and weeks 10–19 with `quarter: 2`; both are read together as one period. `arabic_storage_quarter_for_week` decides the key from the week number, never from the client.
-- Continuous `/40` is the mean of all entered weeks (1–19) in the semester. Blank weeks are excluded; an entered `0` counts.
-- Tests `/60`: better of two theory tests `/20` plus the combined theory + practical test `/40`. Only the practical mark (`practical_test`, `/20`) of the combined test is entered; it is doubled to represent the whole test. The two stored rows are merged field by field on read (`merge_arabic_period_scores`). A field recorded in both rows shows the earlier row and is listed in `exam_conflicts`.
-- Marks are edited in the row that already holds them; new marks go to the `quarter: 1` row (`arabic_exam_write_operations`). The UI sends only edited fields.
+- Confirmed from Noor's primary entry screen: each semester has a first and a second period, each `/100` (40 + 60). The site matches this: four Arabic periods a year, never averaged together. The International Section keeps four quarters, unchanged.
+- A period is the stored `quarter` key. Weeks 1–9 belong to period 1 and weeks 10–19 to period 2; `arabic_quarter_for_week` decides from the week number, never from the client. (For part of 2026-12-25 a semester was shown as one merged period; storage never changed, so splitting it moved nothing.)
+- Continuous `/40` is the mean of the entered weeks of that period only. Blank weeks are excluded; an entered `0` counts.
+- Tests `/60`: better of two theory tests `/20` plus the combined theory + practical test `/40`. Only the practical mark (`practical_test`, `/20`) of the combined test is entered; it is doubled to represent the whole test.
+- Test marks are read and written only in the selected period's row (`arabic_exam_write_operations`). The UI sends only edited fields. The bulk save refuses requests without `periods_per_semester: 2`, so a page opened before the split cannot write into the wrong period.
+- Arabic diagnostic tests are listed for the whole semester.
 - Primary (grades 1–6) theory and practical marks are entered `/20`. Marks saved on this scale carry `<field>_raw_max` = 20. A primary mark without the marker is an older `/10` mark and is doubled on read, never rewritten.
 - The bulk save refuses primary test marks sent without `primary_exam_raw_max: 20`, so a page opened before the update cannot save on the old scale.
 - **Rollback:** reverting the code is safe only until new marks are entered. Older code would read a new `/20` mark as `/10` and would not show week 19.

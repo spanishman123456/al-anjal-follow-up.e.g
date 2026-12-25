@@ -120,10 +120,11 @@ describe("Arabic student import safeguards", () => {
     });
   });
 
-  it("offers all 19 weeks of the semester as one period", async () => {
+  it.each([[1, 1, 9], [2, 10, 19]])("offers only the weeks of period %i", async (quarter, first, last) => {
+    mockContext = { ...mockContext, quarter };
     await act(async () => root.render(<ArabicStudents />));
     const weeks = [...container.querySelectorAll("select")[0].options].map((option) => Number(option.value));
-    expect(weeks).toEqual(Array.from({ length: 19 }, (_, index) => index + 1));
+    expect(weeks).toEqual(Array.from({ length: last - first + 1 }, (_, index) => index + first));
     expect(container.textContent).not.toMatch(/الربع|Q1/);
   });
 

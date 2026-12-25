@@ -44,4 +44,20 @@ describe("ArabicGrades load failures", () => {
     await act(async () => error.querySelector("button").click());
     expect(api.get).toHaveBeenCalledTimes(2);
   });
+
+  it("keeps the selected period when the previous period answers late", async () => {
+    const answers = {};
+    api.get.mockImplementation((_url, { params }) => new Promise((resolve) => { answers[params.quarter] = resolve; }));
+    const data = (quarter, name) => ({ data: { quarter, students: [{
+      id: "s1", full_name: name, class_id: "c", class_name: "رابع أ", educational_stage: "primary",
+      exam_raw_max: 20, theory_test_1: null, theory_test_2: null, practical_test: null,
+    }] } });
+    await act(async () => root.render(<ArabicGrades />));
+    mockContext = { ...mockContext, quarter: 2 };
+    await act(async () => root.render(<ArabicGrades />));
+    await act(async () => answers[2](data(2, "طالب الثانية")));
+    await act(async () => answers[1](data(1, "طالب الأولى")));
+    expect(container.textContent).toContain("طالب الثانية");
+    expect(container.textContent).not.toContain("طالب الأولى");
+  });
 });

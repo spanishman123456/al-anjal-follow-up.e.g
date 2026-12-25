@@ -38,7 +38,7 @@ export default function Classes() {
   const latestLoadRequestIdRef = useRef(0);
 
   const selectedTermLabel =
-    schoolSection === "arabic" ? arabicPeriodLabel(t, semesterNumber) : semesterNumber === 2
+    schoolSection === "arabic" ? arabicPeriodLabel(t, semesterNumber, quarter) : semesterNumber === 2
       ? quarter === 2
         ? t("semester_two_quarter_two")
         : t("semester_two_quarter_one")

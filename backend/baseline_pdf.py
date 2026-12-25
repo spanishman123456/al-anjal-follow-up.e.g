@@ -168,7 +168,7 @@ def render_baseline_pdf(snapshot, student_id=None):
     elements.append(Text(snapshot["title"], lang, 23, True, PDF_NAVY))
     elements.append(Text(record["title"] + " · " + record["teacher_name"], lang, 13))
     if record.get("school_section") == "arabic":
-        term = f"الفترة {record['semester']}" if lang == "ar" else f"Period {record['semester']}"
+        term = f"الفصل الدراسي {record['semester']}" if lang == "ar" else f"Semester {record['semester']}"
     else:
         term = f"Q{record['quarter'] + (2 if record['semester'] == 2 else 0)}"
     scope = " · ".join([record["academic_year"], term, record["test_date"], labels["subject"]])

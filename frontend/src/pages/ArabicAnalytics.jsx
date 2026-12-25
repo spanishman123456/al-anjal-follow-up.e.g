@@ -10,7 +10,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { api, getLocalizedApiErrorMessage } from "@/lib/api";
-import { ARABIC_PERIOD_WEEKS, arabicPeriodLabel } from "@/lib/academicScope";
+import { arabicPeriodLabel, arabicPeriodWeeks } from "@/lib/academicScope";
 import { formatArabicScore, getArabicFieldMaximum } from "@/lib/arabicGrading";
 import { useTranslations } from "@/lib/i18n";
 import { PERFORMANCE_CHART_COLORS } from "@/lib/performanceBadges";
@@ -40,7 +40,8 @@ export default function ArabicAnalytics({ variant = "analytics" }) {
   const { language, semester, quarter, academicYear, classes = [] } = useOutletContext();
   const t = useTranslations(language);
   const sem = semNumber(semester);
-  const periodLabel = arabicPeriodLabel(t, semester);
+  const periodLabel = arabicPeriodLabel(t, semester, quarter);
+  const periodWeekCount = arabicPeriodWeeks(quarter).length;
   const [selectedClassId, setSelectedClassId] = useState("all");
   const [selectedStudentId, setSelectedStudentId] = useState("all");
   const [data, setData] = useState(null);
@@ -198,9 +199,9 @@ export default function ArabicAnalytics({ variant = "analytics" }) {
       return [...exams, {
         key: "weeks",
         label: copy.weeksCoverage,
-        percentage: Math.min(100, ((Number(selectedStudent.weeks_with_scores) || 0) / ARABIC_PERIOD_WEEKS) * 100),
+        percentage: Math.min(100, ((Number(selectedStudent.weeks_with_scores) || 0) / periodWeekCount) * 100),
         completed: Number(selectedStudent.weeks_with_scores) || 0,
-        possible: ARABIC_PERIOD_WEEKS,
+        possible: periodWeekCount,
       }];
     }
     return SCORE_FIELDS.map((field) => {
@@ -235,7 +236,7 @@ export default function ArabicAnalytics({ variant = "analytics" }) {
       const url = URL.createObjectURL(response.data);
       const anchor = document.createElement("a");
       anchor.href = url;
-      anchor.download = `${isReports ? "arabic-report" : "arabic-analytics"}-${academicYear}-period${sem}.${format === "excel" ? "xlsx" : "pdf"}`;
+      anchor.download = `${isReports ? "arabic-report" : "arabic-analytics"}-${academicYear}-s${sem}-period${quarter}.${format === "excel" ? "xlsx" : "pdf"}`;
       anchor.click();
       URL.revokeObjectURL(url);
     } catch {
