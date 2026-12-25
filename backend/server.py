@@ -3006,7 +3006,7 @@ def _arabic_report_chart_labels(lang: str) -> Dict[str, str]:
         return {
             "continuous": "أعمال السنة /40",
             "theory": "أفضل نظري /20",
-            "practical": "العملي /40",
+            "practical": "المدمج /40",
             "theory1": "النظري 1",
             "theory2": "النظري 2",
             "practical_raw": "العملي",
@@ -3020,7 +3020,7 @@ def _arabic_report_chart_labels(lang: str) -> Dict[str, str]:
     return {
         "continuous": "Continuous /40",
         "theory": "Best theory /20",
-        "practical": "Practical /40",
+        "practical": "Combined /40",
         "theory1": "Theory 1",
         "theory2": "Theory 2",
         "practical_raw": "Practical",
@@ -3144,9 +3144,9 @@ def create_arabic_raw_tests_chart(students: List[Dict[str, Any]], lang: str = "e
     values: List[float] = []
     for field, _ in fields:
         normalized = [
-            float(row[field]) * 100 / arabic_field_raw_max(row, field)
+            float(row[field]) * 100 / float(row.get("exam_raw_max") or 0)
             for row in students
-            if row.get(field) is not None and arabic_field_raw_max(row, field) > 0
+            if row.get(field) is not None and float(row.get("exam_raw_max") or 0) > 0
         ]
         values.append(_arabic_report_average(normalized) or 0)
     if not students or not any(value > 0 for value in values):
@@ -5121,11 +5121,11 @@ ARABIC_SCORE_FIELDS = (*ARABIC_CONTINUOUS_LIMITS.keys(), *ARABIC_EXAM_FIELDS)
 # The /60 exam block: the better theory attempt carries /20 and the practical /40.
 ARABIC_BEST_THEORY_WEIGHT = 20.0
 ARABIC_PRACTICAL_WEIGHT = 40.0
-ARABIC_THEORY_FIELDS = ("theory_test_1", "theory_test_2")
-# Primary theory tests are written out of 20. They used to be out of 10, so every
-# mark saved on the /20 scale carries a "<field>_raw_max" marker; a primary mark
-# without one is an older /10 mark and is scaled when read, never rewritten.
-ARABIC_PRIMARY_THEORY_RAW_MAX = 20.0
+# Primary theory and practical marks are out of 20. They used to be out of 10, so
+# every mark saved on the /20 scale carries a "<field>_raw_max" marker; a primary
+# mark without one is an older /10 mark and is doubled when read, never rewritten.
+ARABIC_PRIMARY_EXAM_RAW_MAX = 20.0
+ARABIC_PRIMARY_UNMARKED_RAW_MAX = 10.0
 # One Arabic grading period covers a whole semester. Rows are still stored under
 # the two original quarter keys, so marks recorded earlier stay exactly in place.
 ARABIC_PERIOD_WEEKS = 19
@@ -5150,37 +5150,30 @@ def arabic_educational_stage_for_grade(grade: Any) -> str:
 def arabic_exam_raw_max_for_grade(grade: Any, override: Optional[float] = None) -> float:
     """Raw max each theory/practical score is scaled from before weighting.
 
-    Primary (grades 1-6) is always out of 10 and ignores any override.
+    Primary (grades 1-6) is always out of 20 and ignores any override.
     Middle/secondary classes default to 20 unless the class has an explicit
     exam_raw_max_override of 15 or 20 (teacher's own exam is out of 15 or 20).
     """
     if arabic_educational_stage_for_grade(grade) == "primary":
-        return 10.0
+        return ARABIC_PRIMARY_EXAM_RAW_MAX
     if override in (15, 15.0, 20, 20.0):
         return float(override)
     return 20.0
 
 
-def arabic_theory_raw_max_for_grade(grade: Any, override: Optional[float] = None) -> float:
-    """Raw maximum of a theory attempt; the practical keeps arabic_exam_raw_max_for_grade."""
-    if arabic_educational_stage_for_grade(grade) == "primary":
-        return ARABIC_PRIMARY_THEORY_RAW_MAX
-    return arabic_exam_raw_max_for_grade(grade, override)
-
-
-def arabic_theory_on_current_scale(
-    score: Dict[str, Any], field: str, exam_raw_max: float, theory_raw_max: float
+def arabic_exam_mark_on_current_scale(
+    score: Dict[str, Any], field: str, exam_raw_max: float, is_primary: bool
 ) -> Optional[float]:
-    """Read one theory mark on today's scale without touching the stored value."""
+    """Read one test mark on today's scale without touching the stored value."""
     value = score.get(field)
-    if value is None or theory_raw_max == exam_raw_max:
+    if value is None or not is_primary:
         return value
-    stored_max = float(score.get(f"{field}_raw_max") or exam_raw_max)
-    return round(float(value) * theory_raw_max / stored_max, 2)
+    stored_max = float(score.get(f"{field}_raw_max") or ARABIC_PRIMARY_UNMARKED_RAW_MAX)
+    return round(float(value) * exam_raw_max / stored_max, 2)
 
 
 def merge_arabic_period_scores(
-    score_docs: List[Dict[str, Any]], exam_raw_max: float, theory_raw_max: float
+    score_docs: List[Dict[str, Any]], exam_raw_max: float, is_primary: bool
 ) -> Dict[str, Any]:
     """Combine a semester's two stored rows field by field, for reading only.
 
@@ -5193,8 +5186,8 @@ def merge_arabic_period_scores(
     for doc in sorted(score_docs, key=lambda item: int(item.get("quarter") or 1)):
         for field in ARABIC_SCORE_FIELDS:
             value = (
-                arabic_theory_on_current_scale(doc, field, exam_raw_max, theory_raw_max)
-                if field in ARABIC_THEORY_FIELDS else doc.get(field)
+                arabic_exam_mark_on_current_scale(doc, field, exam_raw_max, is_primary)
+                if field in ARABIC_EXAM_FIELDS else doc.get(field)
             )
             if value is None:
                 continue
@@ -5216,7 +5209,7 @@ def validate_arabic_exam_raw_max_override(grade: Any, override: Optional[float])
     if arabic_educational_stage_for_grade(grade) == "primary":
         raise HTTPException(
             status_code=422,
-            detail="exam_raw_max_override only applies to middle/secondary Arabic classes; primary is always out of 10",
+            detail="exam_raw_max_override only applies to middle/secondary Arabic classes; primary is always out of 20",
         )
     if override not in (15, 15.0, 20, 20.0):
         raise HTTPException(status_code=422, detail="exam_raw_max_override must be 15 or 20")
@@ -5224,20 +5217,12 @@ def validate_arabic_exam_raw_max_override(grade: Any, override: Optional[float])
 
 
 def validate_arabic_exam_values(
-    values: Dict[str, Any], exam_raw_max: float, theory_raw_max: Optional[float] = None
+    values: Dict[str, Any], exam_raw_max: float
 ) -> None:
     for field in ARABIC_EXAM_FIELDS:
         value = values.get(field)
-        maximum = (theory_raw_max or exam_raw_max) if field in ARABIC_THEORY_FIELDS else exam_raw_max
-        if value is not None and not 0 <= float(value) <= maximum:
-            raise ValueError(f"{field} cannot exceed {maximum:g}")
-
-
-def arabic_field_raw_max(row: Dict[str, Any], field: str) -> float:
-    """Raw maximum behind one exam cell of a grading-payload row."""
-    if field in ARABIC_THEORY_FIELDS and row.get("theory_raw_max"):
-        return float(row["theory_raw_max"])
-    return float(row.get("exam_raw_max") or 0)
+        if value is not None and not 0 <= float(value) <= exam_raw_max:
+            raise ValueError(f"{field} cannot exceed {exam_raw_max:g}")
 
 
 def arabic_period_label(semester: int, lang: str = "en") -> str:
@@ -5269,9 +5254,9 @@ class ArabicQuarterScoresPayload(BaseModel):
     semester: int = Field(ge=1, le=2)
     # Accepted for older clients; an Arabic period is the whole semester.
     quarter: int = Field(default=1, ge=1, le=2)
-    # The scale the client used for primary theory marks. A page loaded before the
+    # The scale the client used for primary test marks. A page loaded before the
     # move to /20 does not send it, and its marks are refused instead of misread.
-    primary_theory_raw_max: Optional[float] = None
+    primary_exam_raw_max: Optional[float] = None
     updates: List[ArabicQuarterScoreInput]
 
 
@@ -5346,11 +5331,9 @@ def arabic_score_summary(
     exam_raw_max: float = 10.0,
     continuous_total_override: Optional[float] = None,
     continuous_has_data: Optional[bool] = None,
-    theory_raw_max: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Calculate the isolated Arabic /100 period, including the derived weekly /40 average."""
     source = score or {}
-    theory_raw_max = theory_raw_max or exam_raw_max
     if exam_raw_max not in (10, 15, 20, 10.0, 15.0, 20.0):
         raise ValueError("Arabic exam raw maximum must be 10, 15, or 20")
     entered_fields = [key for key in ARABIC_SCORE_FIELDS if source.get(key) is not None]
@@ -5368,7 +5351,7 @@ def arabic_score_summary(
     best_theory_raw = max(theory_values) if theory_values else None
     practical_raw = float(source["practical_test"]) if source.get("practical_test") is not None else None
     best_theory_weighted = (
-        best_theory_raw / theory_raw_max * ARABIC_BEST_THEORY_WEIGHT if best_theory_raw is not None else None
+        best_theory_raw / exam_raw_max * ARABIC_BEST_THEORY_WEIGHT if best_theory_raw is not None else None
     )
     practical_weighted = (
         practical_raw / exam_raw_max * ARABIC_PRACTICAL_WEIGHT if practical_raw is not None else None
@@ -5383,7 +5366,6 @@ def arabic_score_summary(
         "quarter_total": total,
         "performance_level": classify_arabic_quarter_total(total),
         "exam_raw_max": exam_raw_max,
-        "theory_raw_max": theory_raw_max,
         "best_theory_raw": best_theory_raw,
         "best_theory_weighted": best_theory_weighted,
         "practical_weighted": practical_weighted,
@@ -8276,11 +8258,10 @@ async def build_arabic_grading_payload(
             item["section"] = normalize_class_section(item.get("section")) or parse_class_name(item.get("name") or "").get("section")
             item["educational_stage"] = arabic_educational_stage_for_grade(grade)
             item["exam_raw_max"] = arabic_exam_raw_max_for_grade(grade, item.get("exam_raw_max_override"))
-            item["theory_raw_max"] = arabic_theory_raw_max_for_grade(grade, item.get("exam_raw_max_override"))
         except ValueError:
             issue = {"code": "arabic_class_grade_required", "class_id": item["id"], "class_name": item.get("name", item["id"])}
             configuration_issues.append(issue)
-            item.update(educational_stage=None, exam_raw_max=None, theory_raw_max=None, metadata_issue=issue["code"])
+            item.update(educational_stage=None, exam_raw_max=None, metadata_issue=issue["code"])
             # An empty legacy class must not break every Arabic dashboard. Once
             # students exist, however, scoring is impossible without a grade.
             if item["id"] in student_class_ids:
@@ -8333,9 +8314,9 @@ async def build_arabic_grading_payload(
     for student in students:
         class_doc = class_map[student["class_id"]]
         exam_raw_max = class_doc["exam_raw_max"]
-        theory_raw_max = class_doc["theory_raw_max"]
         score = merge_arabic_period_scores(
-            scores_by_student.get(student["id"], []), exam_raw_max, theory_raw_max
+            scores_by_student.get(student["id"], []), exam_raw_max,
+            class_doc["educational_stage"] == "primary",
         )
         weekly_summary = arabic_weekly_continuous_summary(weekly_by_student.get(student["id"], []))
         weekly_has_data = weekly_summary["continuous_total"] is not None
@@ -8344,7 +8325,6 @@ async def build_arabic_grading_payload(
             exam_raw_max,
             continuous_total_override=weekly_summary["continuous_total"],
             continuous_has_data=weekly_has_data,
-            theory_raw_max=theory_raw_max,
         )
         row = {
             **student,
@@ -8464,7 +8444,7 @@ async def arabic_exam_write_operations(
     values_by_student: Dict[str, Dict[str, Any]],
     academic_year: str,
     semester: int,
-    theory_scale_by_student: Dict[str, Optional[float]],
+    scale_by_student: Dict[str, Optional[float]],
 ) -> List[UpdateOne]:
     """Write each mark where that mark already lives, so a period never holds two copies.
 
@@ -8498,8 +8478,8 @@ async def arabic_exam_write_operations(
                 continue
             target = changes.setdefault(holding[0] if holding else 1, {})
             target[field] = value
-            scale = theory_scale_by_student.get(student_id)
-            if field in ARABIC_THEORY_FIELDS and scale is not None:
+            scale = scale_by_student.get(student_id)
+            if field in ARABIC_EXAM_FIELDS and scale is not None:
                 target[f"{field}_raw_max"] = scale
         for quarter, fields in changes.items():
             operations.append(UpdateOne(
@@ -8543,7 +8523,7 @@ async def save_arabic_grades(
     class_map = {item["id"]: item for item in class_docs}
     assigned = _teacher_assigned_class_ids(current_user)
     values_by_student: Dict[str, Dict[str, Any]] = {}
-    theory_scales: Dict[str, Optional[float]] = {}
+    exam_scales: Dict[str, Optional[float]] = {}
     for update in payload.updates:
         student = student_map.get(update.student_id)
         if not student or record_school_section(student) != SCHOOL_SECTION_ARABIC:
@@ -8559,28 +8539,28 @@ async def save_arabic_grades(
         try:
             class_grade = resolve_arabic_class_grade(class_doc)
             exam_raw_max = arabic_exam_raw_max_for_grade(class_grade, class_doc.get("exam_raw_max_override"))
-            theory_raw_max = arabic_theory_raw_max_for_grade(class_grade, class_doc.get("exam_raw_max_override"))
+            is_primary = arabic_educational_stage_for_grade(class_grade) == "primary"
         except ValueError:
             raise HTTPException(status_code=409, detail="arabic_class_grade_required")
         if (
-            theory_raw_max != exam_raw_max
-            and payload.primary_theory_raw_max != theory_raw_max
-            and any(values.get(field) is not None for field in ARABIC_THEORY_FIELDS)
+            is_primary
+            and payload.primary_exam_raw_max != exam_raw_max
+            and any(values.get(field) is not None for field in ARABIC_EXAM_FIELDS)
         ):
             raise HTTPException(
                 status_code=409,
-                detail="تم تحديث الموقع: الاختبار النظري أصبح من 20. حدّث الصفحة ثم أعد إدخال الدرجات. / The site was updated: theory tests are now out of 20. Refresh the page and enter the marks again.",
+                detail="تم تحديث الموقع: النظري والعملي أصبحا من 20. حدّث الصفحة ثم أعد إدخال الدرجات. / The site was updated: theory and practical tests are now out of 20. Refresh the page and enter the marks again.",
             )
         try:
-            validate_arabic_exam_values(values, exam_raw_max, theory_raw_max)
+            validate_arabic_exam_values(values, exam_raw_max)
         except ValueError as exc:
             raise HTTPException(
                 status_code=422, detail=f"{exc} for {class_doc.get('name', class_doc['id'])}"
             )
         values_by_student[update.student_id] = values
-        theory_scales[update.student_id] = theory_raw_max if theory_raw_max != exam_raw_max else None
+        exam_scales[update.student_id] = exam_raw_max if is_primary else None
     operations = await arabic_exam_write_operations(
-        values_by_student, payload.academic_year, payload.semester, theory_scales
+        values_by_student, payload.academic_year, payload.semester, exam_scales
     )
     if operations:
         await db.arabic_quarter_scores.bulk_write(operations, ordered=False)
@@ -8700,19 +8680,19 @@ def generate_arabic_grades_excel(payload: Dict[str, Any], lang: str = "en") -> b
     from openpyxl.styles import Alignment, Font, PatternFill
 
     is_ar = _normalize_lang(lang) == "ar"
-    theory_maxima = {arabic_field_raw_max(row, "theory_test_1") for row in payload["students"]}
-    theory_suffix = f"/{next(iter(theory_maxima)):g}" if len(theory_maxima) == 1 else ("(خام)" if is_ar else "(Raw)")
+    maxima = {float(row.get("exam_raw_max") or 0) for row in payload["students"]}
+    maximum_suffix = f" /{next(iter(maxima)):g}" if len(maxima) == 1 else ""
     labels = {
         "student": "الطالب" if is_ar else "Student",
         "class": "الفصل" if is_ar else "Class",
         "continuous_total": "متوسط أعمال السنة /40" if is_ar else "Continuous Average /40",
         "weeks_with_scores": "الأسابيع المرصودة" if is_ar else "Weeks Recorded",
-        "exam_raw_max": "الحد الأعلى للعملي الخام" if is_ar else "Raw Practical Maximum",
-        "theory_test_1": f"الاختبار النظري 1 {theory_suffix}" if is_ar else f"Theory Test 1 {theory_suffix}",
-        "theory_test_2": f"الاختبار النظري 2 {theory_suffix}" if is_ar else f"Theory Test 2 {theory_suffix}",
-        "practical_test": "الاختبار العملي (خام)" if is_ar else "Practical Test (Raw)",
+        "exam_raw_max": "الدرجة العظمى لكل اختبار" if is_ar else "Maximum per Test",
+        "theory_test_1": f"الاختبار النظري 1{maximum_suffix}" if is_ar else f"Theory Test 1{maximum_suffix}",
+        "theory_test_2": f"الاختبار النظري 2{maximum_suffix}" if is_ar else f"Theory Test 2{maximum_suffix}",
+        "practical_test": f"درجة العملي{maximum_suffix}" if is_ar else f"Practical Mark{maximum_suffix}",
         "best_theory_weighted": "أفضل نظري /20" if is_ar else "Best Theory /20",
-        "practical_weighted": "العملي الموزون /40" if is_ar else "Practical Weighted /40",
+        "practical_weighted": "المدمج (نظري + عملي) /40" if is_ar else "Combined (Theory + Practical) /40",
         "tests_total": "إجمالي الاختبارات /60" if is_ar else "Exam Total /60",
         "quarter_total": "إجمالي الفترة /100" if is_ar else "Period Total /100",
         "legacy_migration_status": "حالة ترحيل النموذج السابق" if is_ar else "Legacy Migration Status",
@@ -8794,9 +8774,9 @@ def generate_arabic_grades_pdf(payload: Dict[str, Any], lang: str = "en") -> byt
     raw_test_averages: Dict[str, Optional[float]] = {}
     for field in ("theory_test_1", "theory_test_2", "practical_test"):
         normalized_values = [
-            float(row[field]) * 100 / arabic_field_raw_max(row, field)
+            float(row[field]) * 100 / float(row.get("exam_raw_max") or 0)
             for row in students
-            if row.get(field) is not None and arabic_field_raw_max(row, field) > 0
+            if row.get(field) is not None and float(row.get("exam_raw_max") or 0) > 0
         ]
         raw_test_averages[field] = _arabic_report_average(normalized_values)
     support_students = [
@@ -8820,9 +8800,9 @@ def generate_arabic_grades_pdf(payload: Dict[str, Any], lang: str = "en") -> byt
             "class_average": "متوسط الدرجة حسب الفصل",
             "class_average_sub": "متوسط إجمالي الفترة من 100 لكل فصل داخل النطاق.",
             "components": "توزيع الدرجة الموزونة",
-            "components_sub": "أعمال السنة من 40، وأفضل اختبار نظري من 20، والاختبار العملي من 40.",
+            "components_sub": "أعمال السنة من 40، وأفضل اختبار نظري من 20، والاختبار المدمج (نظري + عملي) من 40.",
             "raw_tests": "أداء كل اختبار على حدة",
-            "raw_tests_sub": "مقارنة الدرجات الخام كنسب مئوية لمراعاة اختلاف الحد الأعلى حسب المرحلة.",
+            "raw_tests_sub": "مقارنة درجات الاختبارات كنسب مئوية لمراعاة اختلاف الحد الأعلى حسب المرحلة.",
             "contribution": "مساهمة مكونات الدرجة النهائية",
             "completion": "اكتمال الاختبارات حسب الفصل",
             "completion_sub": "نسبة الاختبارات الثلاثة المرصودة لكل فصل.",
@@ -8832,7 +8812,7 @@ def generate_arabic_grades_pdf(payload: Dict[str, Any], lang: str = "en") -> byt
             "indicator": "المؤشر",
             "details": "الشرح",
             "component_profile": "تحليل المكونات الموزونة",
-            "raw_profile": "تحليل الاختبارات الخام",
+            "raw_profile": "تحليل الاختبارات",
             "follow_up": "المتابعة المطلوبة",
             "top_record": "أعلى درجة مسجلة",
             "scope_student": "الطالب المختار",
@@ -9007,7 +8987,7 @@ def generate_arabic_grades_pdf(payload: Dict[str, Any], lang: str = "en") -> byt
             "النظري 2" if code == "ar" else "Theory 2",
             "العملي" if code == "ar" else "Practical",
             "أفضل نظري /20" if code == "ar" else "Best Theory /20",
-            "العملي الموزون /40" if code == "ar" else "Practical /40",
+            "المدمج (نظري + عملي) /40" if code == "ar" else "Combined /40",
             _tr("Tests /60", code), period_total_label,
         ]
         detail_header[2] = "أعمال السنة /40" if code == "ar" else "Continuous /40"
@@ -9015,7 +8995,7 @@ def generate_arabic_grades_pdf(payload: Dict[str, Any], lang: str = "en") -> byt
         for row in students:
             def raw_display(field: str) -> str:
                 value = row.get(field)
-                return "—" if value is None else f"{format_arabic_score(value)}/{arabic_field_raw_max(row, field):g}"
+                return "—" if value is None else f"{format_arabic_score(value)}/{float(row.get('exam_raw_max') or 0):g}"
 
             detail_body.append([
                 row.get("full_name") or "-",
@@ -11532,7 +11512,7 @@ async def import_score_sheet(
             raise HTTPException(status_code=422, detail="score_sheet_invalid_target")
         payload = await build_arabic_grading_payload(academic_year, semester, quarter, class_id, current_user)
         roster = payload.get("students") or []
-        max_score_for = lambda student: arabic_field_raw_max(student, target)
+        max_score_for = lambda student: float(student["exam_raw_max"])
         current_score_for = lambda student: student.get(target)
 
     try:
@@ -11564,8 +11544,7 @@ async def import_score_sheet(
         roster_by_id = {student["id"]: student for student in roster}
 
         def stored_scale(student: Dict[str, Any]) -> Optional[float]:
-            theory_max = arabic_field_raw_max(student, target)
-            return theory_max if theory_max != float(student["exam_raw_max"]) else None
+            return float(student["exam_raw_max"]) if student["educational_stage"] == "primary" else None
 
         operations = await arabic_exam_write_operations(
             {item["student_id"]: {target: item["score"]} for item in changed},

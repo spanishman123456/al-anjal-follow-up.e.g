@@ -206,7 +206,7 @@ def test_arabic_route_uses_student_raw_max_and_never_writes_practical(monkeypatc
 
     async def fake_payload(*_args, **_kwargs):
         return {"students": [{
-            "id": "s1", "full_name": "طالب عربي", "exam_raw_max": 20,
+            "id": "s1", "full_name": "طالب عربي", "exam_raw_max": 20, "educational_stage": "primary",
             "theory_test_1": 10, "theory_test_2": None, "practical_test": 19,
         }]}
 

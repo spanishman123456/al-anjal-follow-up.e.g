@@ -69,7 +69,7 @@ def student(semester=1, sid="s1", quarter=1):
 
 def save(updates, semester=1, scale=20):
     return run(server.save_arabic_grades(server.ArabicQuarterScoresPayload(
-        academic_year=YEAR, semester=semester, primary_theory_raw_max=scale, updates=updates,
+        academic_year=YEAR, semester=semester, primary_exam_raw_max=scale, updates=updates,
     ), ADMIN))
 
 
@@ -86,10 +86,10 @@ def test_marks_from_the_first_nine_weeks_keep_the_same_total(seed):
     )
     before = dump(db, "arabic_weekly_scores"), dump(db, "arabic_quarter_scores")
     row = student()
-    # Old /10 theory: 9/10 -> 18/20. Practical 9.5/10 -> 38/40. Weeks: 36/40.
+    # Old /10 marks double: 9 -> 18, 9.5 -> 19. Combined test: 19 -> 38/40. Weeks: 36/40.
     assert (row["continuous_total"], row["best_theory_weighted"], row["practical_weighted"]) == (36, 18, 38)
     assert row["quarter_total"] == 92
-    assert (row["theory_test_1"], row["theory_test_2"], row["practical_test"]) == (16, 18, 9.5)
+    assert (row["theory_test_1"], row["theory_test_2"], row["practical_test"]) == (16, 18, 19)
     assert (dump(db, "arabic_weekly_scores"), dump(db, "arabic_quarter_scores")) == before
 
 
@@ -147,7 +147,7 @@ def test_same_test_recorded_twice_is_reported_not_merged(seed):
     seed(quarterly=[exams("s1", 1, practical_test=6), exams("s1", 2, practical_test=9)])
     payload = run(server.build_arabic_grading_payload(YEAR, 1, 1, "c1", ADMIN))
     assert payload["exam_conflicts"] == [{"student_id": "s1", "full_name": "أحمد علي سالم", "class_name": "رابع أ", "fields": ["practical_test"]}]
-    assert payload["students"][0]["practical_test"] == 6
+    assert payload["students"][0]["practical_test"] == 12
 
 
 def test_new_theory_is_out_of_20_beside_old_marks_out_of_10(seed):
@@ -158,16 +158,15 @@ def test_new_theory_is_out_of_20_beside_old_marks_out_of_10(seed):
     assert stored["theory_test_2_raw_max"] == 20 and "theory_test_1_raw_max" not in stored
     row = student()
     assert (row["theory_test_1"], row["theory_test_2"], row["best_theory_weighted"]) == (18, 19, 19)
-    assert (row["theory_raw_max"], row["exam_raw_max"]) == (20, 10)
+    assert (row["practical_test"], row["exam_raw_max"]) == (18, 20)
 
 
 def test_theory_and_practical_limits(seed):
     seed()
-    save([{"student_id": "s1", "theory_test_1": 20, "practical_test": 10}])
+    save([{"student_id": "s1", "theory_test_1": 20, "practical_test": 20}])
     assert student()["tests_total"] == 60
-    with pytest.raises(HTTPException) as error:
-        save([{"student_id": "s1", "practical_test": 11}])
-    assert error.value.status_code == 422
+    with pytest.raises(ValueError):
+        save([{"student_id": "s1", "practical_test": 20.5}])
 
 
 def test_page_loaded_before_the_update_cannot_save_theory_on_the_old_scale(seed):
@@ -231,7 +230,7 @@ def test_exports_name_the_period_and_the_theory_maximum(seed):
     sheet = load_workbook(io.BytesIO(server.generate_arabic_grades_excel(payload, "ar"))).active
     headers = [cell.value for cell in sheet[1]]
     assert sheet.title == "الفترة 1"
-    assert {"الاختبار النظري 1 /20", "الاختبار النظري 2 /20", "الاختبار العملي (خام)", "إجمالي الفترة /100"} <= set(headers)
+    assert {"الاختبار النظري 1 /20", "الاختبار النظري 2 /20", "درجة العملي /20", "المدمج (نظري + عملي) /40", "إجمالي الفترة /100"} <= set(headers)
     assert sheet.cell(2, headers.index("الاختبار النظري 1 /20") + 1).value == 18
     assert server.generate_arabic_grades_pdf(payload, "ar").startswith(b"%PDF")
 
@@ -320,3 +319,33 @@ def test_diagnostic_tests_saved_in_either_quarter_stay_listed(seed):
     ]))
     sources = run(server.list_remedial_report_sources("arabic", YEAR, 1, 1, ADMIN))["sources"]
     assert {s["source_id"] for s in sources if s["source_type"] == "baseline"} == {"b1", "b2"}
+
+
+@pytest.mark.parametrize("field", ["theory_test_1", "theory_test_2", "practical_test"])
+def test_every_old_mark_from_0_to_10_shows_doubled_and_can_be_corrected(seed, field):
+    for step in range(21):
+        old = step / 2
+        db = seed(quarterly=[exams("s1", 1, **{field: old})])
+        assert student()[field] == old * 2
+        assert dump(db, "arabic_quarter_scores")[0][field] == old
+        # Correcting it stores the new /20 mark once; it is not doubled again.
+        save([{"student_id": "s1", field: 17.5}])
+        assert student()[field] == 17.5
+        assert len(dump(db, "arabic_quarter_scores")) == 1
+
+
+def test_correcting_one_mark_leaves_the_other_old_marks_doubled(seed):
+    seed(quarterly=[exams("s1", 1, theory_test_1=8, theory_test_2=8.5, practical_test=9)])
+    save([{"student_id": "s1", "practical_test": 19}])
+    row = student()
+    assert (row["theory_test_1"], row["theory_test_2"], row["practical_test"]) == (16, 17, 19)
+    assert (row["best_theory_weighted"], row["practical_weighted"], row["tests_total"]) == (17, 38, 55)
+
+
+def test_startup_check_does_not_change_a_new_scale_practical(seed):
+    db = seed(quarterly=[exams("s1", 1, practical_test_1=8, practical_test_2=8)])
+    run(server.migrate_legacy_arabic_exam_records())
+    assert student()["practical_test"] == 16
+    save([{"student_id": "s1", "practical_test": 19}])
+    run(server.migrate_legacy_arabic_exam_records())
+    assert student()["practical_test"] == 19

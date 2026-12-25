@@ -102,17 +102,19 @@ describe("ArabicGrades smart bulk grading", () => {
     }));
   });
 
-  it("shows theory out of 20, keeps the practical raw score, and saves only the edited mark", async () => {
+  it("shows all three tests out of 20 and saves only the edited mark", async () => {
     const row = (id, name) => ({
       id, full_name: name, class_id: "c4a", class_name: "رابع أ", educational_stage: "primary",
-      exam_raw_max: 10, theory_raw_max: 20, theory_test_1: 18, theory_test_2: null, practical_test: 9, continuous_total: 30,
+      exam_raw_max: 20, theory_test_1: 18, theory_test_2: null, practical_test: 18, continuous_total: 30,
     });
     api.get.mockResolvedValue({ data: { students: [row("s1", "طالب أول"), row("s2", "طالب ثان")], total_students: 2, test_completion: {}, migration: {} } });
     await act(async () => root.render(<ArabicGrades />));
     const head = container.querySelector("thead").textContent;
     expect(head).toContain("الاختبار النظري 1 /20");
     expect(head).toContain("الاختبار النظري 2 /20");
-    expect(head).toContain("الاختبار العملي (الدرجة الخام)");
+    expect(head).toContain("درجة العملي /20");
+    expect(head).toContain("المدمج (نظري + عملي) /40");
+    expect(head).not.toContain("الخام");
     const input = container.querySelector('input[aria-label="طالب ثان الاختبار النظري 2"]');
     expect(input.max).toBe("20");
     await act(async () => {
@@ -122,7 +124,7 @@ describe("ArabicGrades smart bulk grading", () => {
     const saveButton = [...container.querySelectorAll("button")].find((button) => button.textContent.includes("حفظ الدرجات"));
     await act(async () => saveButton.click());
     expect(api.post).toHaveBeenCalledWith("/arabic/grades/bulk", {
-      academic_year: "2026-2027", semester: 1, quarter: 1, primary_theory_raw_max: 20,
+      academic_year: "2026-2027", semester: 1, quarter: 1, primary_exam_raw_max: 20,
       updates: [{ student_id: "s2", theory_test_2: 19 }],
     });
   });

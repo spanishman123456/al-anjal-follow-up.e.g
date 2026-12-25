@@ -61,11 +61,11 @@ Default DB name: `school_db` (`DB_NAME`).
 - The Arabic Section has two grading periods: one per semester, each `/100`. The International Section keeps four quarters, unchanged.
 - **Storage did not change and nothing was migrated.** Weeks 1–9 are stored with `quarter: 1` and weeks 10–19 with `quarter: 2`; both are read together as one period. `arabic_storage_quarter_for_week` decides the key from the week number, never from the client.
 - Continuous `/40` is the mean of all entered weeks (1–19) in the semester. Blank weeks are excluded; an entered `0` counts.
-- Tests `/60`: better theory attempt `/20` plus practical `/40`. The two stored rows are merged field by field on read (`merge_arabic_period_scores`). A field recorded in both rows shows the earlier row and is listed in `exam_conflicts`.
+- Tests `/60`: better of two theory tests `/20` plus the combined theory + practical test `/40`. Only the practical mark (`practical_test`, `/20`) of the combined test is entered; it is doubled to represent the whole test. The two stored rows are merged field by field on read (`merge_arabic_period_scores`). A field recorded in both rows shows the earlier row and is listed in `exam_conflicts`.
 - Marks are edited in the row that already holds them; new marks go to the `quarter: 1` row (`arabic_exam_write_operations`). The UI sends only edited fields.
-- Primary (grades 1–6) theory is entered `/20`; the practical raw maximum stays `/10`. Marks saved on the new scale carry `theory_test_1_raw_max` / `theory_test_2_raw_max` = 20. A primary mark without the marker is an older `/10` mark and is scaled on read, never rewritten.
-- The bulk save refuses primary theory marks sent without `primary_theory_raw_max: 20`, so a page opened before the update cannot save on the old scale.
-- **Rollback:** reverting the code is safe only until new marks are entered. Older code would read a new `/20` theory mark as `/10` and would not show week 19.
+- Primary (grades 1–6) theory and practical marks are entered `/20`. Marks saved on this scale carry `<field>_raw_max` = 20. A primary mark without the marker is an older `/10` mark and is doubled on read, never rewritten.
+- The bulk save refuses primary test marks sent without `primary_exam_raw_max: 20`, so a page opened before the update cannot save on the old scale.
+- **Rollback:** reverting the code is safe only until new marks are entered. Older code would read a new `/20` mark as `/10` and would not show week 19.
 - `students.sort_order` holds the Noor class-list position, set by `POST /api/arabic/roster-order` (preview, then apply). It writes nothing else.
 
 ### ArabicQuarterScore (CONFIRMED)

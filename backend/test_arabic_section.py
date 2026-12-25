@@ -203,7 +203,7 @@ def test_clear_arabic_grades_covers_one_class_and_one_whole_period():
 
 def test_stage_is_derived_from_canonical_class_grade():
     assert arabic_educational_stage_for_grade(4) == "primary"
-    assert arabic_exam_raw_max_for_grade(6) == 10
+    assert arabic_exam_raw_max_for_grade(6) == 20
     assert arabic_educational_stage_for_grade(7) == "middle"
     assert arabic_exam_raw_max_for_grade(9) == 20
     assert arabic_educational_stage_for_grade(10) == "secondary"
@@ -213,9 +213,9 @@ def test_stage_is_derived_from_canonical_class_grade():
 
 
 def test_exam_raw_max_override_applies_only_to_middle_and_secondary():
-    # Primary is always /10 and ignores any override, whatever a stray value was.
-    assert arabic_exam_raw_max_for_grade(4, override=20) == 10
-    assert arabic_exam_raw_max_for_grade(4, override=15) == 10
+    # Primary is always /20 and ignores any override, whatever a stray value was.
+    assert arabic_exam_raw_max_for_grade(4, override=20) == 20
+    assert arabic_exam_raw_max_for_grade(4, override=15) == 20
     # Middle/secondary default to /20 unless the class has an explicit /15 override.
     assert arabic_exam_raw_max_for_grade(8, override=None) == 20
     assert arabic_exam_raw_max_for_grade(8, override=15) == 15
@@ -435,7 +435,7 @@ def test_arabic_pdf_and_excel_exports_render_new_model_rows():
     assert excel.startswith(b"PK") and len(excel) > 2000
     headers = [cell.value for cell in next(load_workbook(io.BytesIO(excel)).active.iter_rows())]
     assert "متوسط أعمال السنة /40" in headers
-    assert "الاختبار العملي (خام)" in headers
+    assert "درجة العملي /10" in headers
     assert all("العملي 1" not in str(header) and "العملي 2" not in str(header) for header in headers)
 
 

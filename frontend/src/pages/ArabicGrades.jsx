@@ -6,8 +6,7 @@ import { api, getLocalizedApiErrorMessage } from "@/lib/api";
 import { arabicPeriodLabel } from "@/lib/academicScope";
 import {
   ARABIC_EXAM_FIELDS,
-  ARABIC_PRIMARY_THEORY_RAW_MAX,
-  ARABIC_THEORY_FIELDS,
+  ARABIC_PRIMARY_EXAM_RAW_MAX,
   calculateArabicQuarter,
   fillArabicScoreColumnWithMaximum,
   formatArabicScore,
@@ -102,10 +101,11 @@ export default function ArabicGrades() {
     })),
     [rows, values],
   );
-  // Theory columns show their maximum in the heading; the practical keeps its raw-score heading.
+  // Each heading carries its maximum when every listed class shares one.
+  const examLabel = (key) => t(key === "practical_test" ? "practical_mark" : key);
   const examHeading = (key) => {
-    const maximum = ARABIC_THEORY_FIELDS.includes(key) ? sharedArabicFieldMaximum(key, rows) : null;
-    return maximum ? `${t(key)} /${maximum}` : `${t(key)} (${t("raw_score")})`;
+    const maximum = sharedArabicFieldMaximum(key, rows);
+    return maximum ? `${examLabel(key)} /${maximum}` : examLabel(key);
   };
   const metrics = useMemo(
     () => [
@@ -215,7 +215,7 @@ export default function ArabicGrades() {
         academic_year: academicYear,
         semester: sem,
         quarter,
-        primary_theory_raw_max: ARABIC_PRIMARY_THEORY_RAW_MAX,
+        primary_exam_raw_max: ARABIC_PRIMARY_EXAM_RAW_MAX,
         updates,
       });
       toast.success(t("grades_saved"));
@@ -448,13 +448,14 @@ export default function ArabicGrades() {
 
       <Card noHoverPop>
         <CardContent className="p-0">
+          <p className="border-b p-4 text-sm text-muted-foreground" data-testid="arabic-tests-breakdown">{t("arabic_tests_breakdown")}</p>
           <div className="overflow-x-auto">
             <table className="w-full min-w-[1220px] text-sm">
               <thead className="bg-[#10162A] text-white"><tr><th className="sticky start-0 z-10 bg-[#10162A] p-3 text-start">{t("student")}</th><th className="p-3 text-start">{t("class")}</th><th className="p-3 text-center">{t("continuous_assessment")} /40</th>{ARABIC_EXAM_FIELDS.map((key) => <th key={key} className="p-3 text-center">{examHeading(key)}</th>)}<th className="p-3 text-center">{t("best_theory")} /20</th><th className="p-3 text-center">{t("practical_weighted")} /40</th><th className="p-3 text-center">/60</th><th className="p-3 text-center">/100</th><th className="p-3 text-center">{t("actions")}</th></tr></thead>
               <tbody>
                 {filteredRows.map((student) => {
                   const current = values[student.id] || {};
-                  const calculated = calculateArabicQuarter(current, student.exam_raw_max, student.continuous_total, getArabicFieldMaximum("theory_test_1", student));
+                  const calculated = calculateArabicQuarter(current, student.exam_raw_max, student.continuous_total);
                   return <tr key={student.id} className="border-b transition-colors hover:bg-cyan-50/50 dark:hover:bg-cyan-950/10"><td className="sticky start-0 bg-background p-3 font-semibold">{student.full_name}</td><td className="p-3"><p>{student.class_name}</p><p className="text-xs text-muted-foreground">{t(student.educational_stage)}</p></td><td className="p-3 text-center"><p className="text-lg font-bold text-violet-700 dark:text-violet-300">{formatArabicScore(student.continuous_total)}</p><p className="text-xs text-muted-foreground">{t("arabic_weekly_average_hint").replace("{count}", String(student.weeks_with_scores || 0))}</p></td>{ARABIC_EXAM_FIELDS.map((key) => <td key={key} className="p-2"><div className="flex items-center gap-1"><Input type="number" min="0" max={getArabicFieldMaximum(key, student)} step="0.5" value={current[key] ?? ""} onChange={(event) => updateValue(student.id, key, event.target.value, getArabicFieldMaximum(key, student))} className={current[key] !== null && current[key] !== undefined ? "border-emerald-400/60 shadow-[0_0_12px_rgba(16,185,129,0.12)]" : ""} aria-label={`${student.full_name} ${t(key)}`} /><span className="text-xs text-muted-foreground">/{getArabicFieldMaximum(key, student)}</span></div></td>)}<td className="p-3 text-center font-semibold">{formatArabicScore(calculated.bestTheoryWeighted)}</td><td className="p-3 text-center font-semibold">{formatArabicScore(calculated.practicalWeighted)}</td><td className="p-3 text-center font-semibold">{formatArabicScore(calculated.testsTotal)}</td><td className="p-3 text-center text-lg font-bold text-cyan-700 dark:text-cyan-300">{formatArabicScore(calculated.quarterTotal)}</td><td className="p-3 text-center"><StudentScoreClearButton t={t} studentName={student.full_name} onClear={() => clearStudentGrades(student)} testId={`arabic-grades-clear-student-${student.id}`} /></td></tr>;
                 })}
               </tbody>

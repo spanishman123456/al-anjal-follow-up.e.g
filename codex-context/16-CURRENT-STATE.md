@@ -105,7 +105,7 @@
 - Shared premium PDF system now covers International Analytics/Reports and Arabic `/100` reports, omits meaningless charts, uses compact empty states, repeats long-table headers, and preserves Amiri RTL rendering
 - Focused backend regression verification passes 35 synchronous tests, including protected International scoring, stage-aware Arabic calculations/import isolation, scoped timetable persistence, multi-year PDF calendar parsing/rollover, and Arabic PDF/Excel generation
 
-- Arabic Section now uses two semester periods (weeks 1–19), primary theory `/20`, and a Noor roster-order tool; see "Arabic periods" in `03-DATABASE-AND-DATA-MODEL.md`.
+- Arabic Section now uses two semester periods (weeks 1–19), primary theory and practical `/20`, and a Noor roster-order tool; see "Arabic periods" in `03-DATABASE-AND-DATA-MODEL.md`.
 
 ## Recently modified themes (git)
 

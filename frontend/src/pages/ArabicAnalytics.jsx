@@ -55,7 +55,7 @@ export default function ArabicAnalytics({ variant = "analytics" }) {
     componentsTitle: "توزيع الدرجة الموزونة",
     componentsHint: "أعمال السنة من 40، وأفضل اختبار نظري من 20، والاختبار العملي من 40.",
     rawTestsTitle: "أداء كل اختبار على حدة",
-    rawTestsHint: "تعرض المقارنة كنسبة من الحد الخام المناسب للمرحلة حتى تظل المقارنة عادلة.",
+    rawTestsHint: "تعرض المقارنة كنسبة من الدرجة العظمى المناسبة للمرحلة حتى تظل المقارنة عادلة.",
     contributionTitle: "مساهمة مكونات الدرجة النهائية",
     totalsTitle: "إجمالي الطلاب من 100",
     totalsHint: "مقارنة مباشرة لدرجات الطلاب المسجلة في النطاق المختار.",
@@ -72,7 +72,7 @@ export default function ArabicAnalytics({ variant = "analytics" }) {
     weeksCoverage: "تغطية أسابيع أعمال السنة",
     recorded: "مرصود",
     missing: "غير مرصود",
-    rawPercent: "نسبة الدرجة الخام",
+    rawPercent: "نسبة الدرجة",
   } : {
     completionTitle: "Score and test completion",
     completionHint: "Shows completion for every test and the recorded continuous-assessment weeks in the selected scope.",
