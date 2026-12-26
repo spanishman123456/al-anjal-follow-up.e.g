@@ -274,7 +274,7 @@ NOOR = "م\tاسم الطالب\n1\tتركي سعد فهد\n2\tأحمد علي �
 
 def order(names="", apply=False, file=None):
     return run(server.set_arabic_roster_order(
-        academic_year=YEAR, class_id="c1", names=names, apply=apply, file=file, current_user=ADMIN,
+        academic_year=YEAR, class_id="c1", names=names, apply=apply, file=file, school_section="arabic", current_user=ADMIN,
     ))
 
 
@@ -327,7 +327,7 @@ def test_teacher_cannot_reorder_an_unassigned_class(seed):
     seed()
     with pytest.raises(HTTPException) as error:
         run(server.set_arabic_roster_order(
-            academic_year=YEAR, class_id="c1", names=NOOR, apply=True, file=None,
+            academic_year=YEAR, class_id="c1", names=NOOR, apply=True, file=None, school_section="arabic",
             current_user={"id": "t", "role_name": "Teacher", "assigned_class_ids": []},
         ))
     assert error.value.status_code == 404
@@ -372,3 +372,21 @@ def test_startup_check_does_not_change_a_new_scale_practical(seed):
     save([{"student_id": "s1", "practical_test": 19}])
     run(server.migrate_legacy_arabic_exam_records())
     assert student()["practical_test"] == 19
+
+
+def test_international_class_follows_the_classera_order(seed):
+    db = seed()
+    for table in (db.students, db.classes):
+        run(table.update_many({}, {"$set": {"school_section": "international"}}))
+    before = {r["id"]: r for r in dump(db, "students")}
+    with pytest.raises(HTTPException) as error:
+        order(NOOR)
+    assert error.value.detail == "roster_order_class_not_found"
+    run(server.set_arabic_roster_order(
+        academic_year=YEAR, class_id="c1", names=NOOR, apply=True, file=None,
+        school_section="international", current_user=ADMIN,
+    ))
+    rows = run(server.get_students(class_id="c1", school_section="international", academic_year=YEAR, week_id=None, current_user=ADMIN))
+    assert [r["id"] for r in rows] == ["s3", "s1", "s2"]
+    for row in dump(db, "students"):
+        assert {**row, "sort_order": 100} == before[row["id"]]

@@ -7669,7 +7669,7 @@ async def _build_remedial_fixed_snapshot(
                 ]
             },
             {"_id": 0},
-        ).sort([("class_name", 1), ("full_name", 1)]).to_list(10000)
+        ).sort([("class_name", 1), ("sort_order", 1), ("full_name", 1)]).to_list(10000)
         student_ids = [item["id"] for item in students]
         if source_type == "semester_total":
             score_maps = await asyncio.gather(
@@ -7996,9 +7996,12 @@ async def get_certificate_file(filename: str):
 
 
 def _arabic_scope_class_query(
-    current_user: Dict[str, Any], academic_year: str, class_id: Optional[str] = None
+    current_user: Dict[str, Any],
+    academic_year: str,
+    class_id: Optional[str] = None,
+    school_section: str = SCHOOL_SECTION_ARABIC,
 ) -> Dict[str, Any]:
-    filters: List[Dict[str, Any]] = [school_section_query(SCHOOL_SECTION_ARABIC, academic_year)]
+    filters: List[Dict[str, Any]] = [school_section_query(school_section, academic_year)]
     assigned = _teacher_assigned_class_ids(current_user)
     if assigned is not None:
         if class_id and class_id not in assigned:
@@ -8611,14 +8614,17 @@ async def set_arabic_roster_order(
     names: str = Form(default=""),
     apply: bool = Form(default=False),
     file: Optional[UploadFile] = File(default=None),
+    school_section: Literal["arabic", "international"] = Form(default=SCHOOL_SECTION_ARABIC),
     current_user: Dict[str, Any] = Depends(get_current_user),
 ):
-    """Preview, then apply, the order of the Noor class list to one Arabic class.
+    """Preview, then apply, the order of an official class list to one class.
+
+    Arabic classes follow Noor; international classes follow Classera.
 
     Only students.sort_order is ever written: no name, class or mark is changed.
     """
     classes = await db.classes.find(
-        _arabic_scope_class_query(current_user, academic_year, class_id), {"_id": 0}
+        _arabic_scope_class_query(current_user, academic_year, class_id, school_section), {"_id": 0}
     ).to_list(1)
     if not classes:
         raise HTTPException(status_code=404, detail="roster_order_class_not_found")
@@ -8630,7 +8636,7 @@ async def set_arabic_roster_order(
     except ScoreSheetError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     students = await db.students.find(
-        {"$and": [school_section_query(SCHOOL_SECTION_ARABIC, academic_year), {"class_id": class_id}]},
+        {"$and": [school_section_query(school_section, academic_year), {"class_id": class_id}]},
         {"_id": 0, "id": 1, "full_name": 1, "alt_full_name": 1, "student_number": 1, "sort_order": 1},
     ).sort([("sort_order", 1), ("full_name", 1)]).to_list(1000)
     plan = match_roster_order(entries, students)
@@ -8652,7 +8658,7 @@ async def set_arabic_roster_order(
     await log_user_action(
         current_user,
         "arabic_roster_order",
-        f"Set Noor order for {len(ordered_ids)} students in {classes[0].get('name', class_id)} ({academic_year})",
+        f"Set {'Noor' if school_section == SCHOOL_SECTION_ARABIC else 'Classera'} order for {len(ordered_ids)} students in {classes[0].get('name', class_id)} ({academic_year})",
     )
     return {**response, "applied": True}
 
